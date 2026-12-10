@@ -1,0 +1,40 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+dist
+dist-ssr
+*.local
+
+# Editor directories and files
+.vscode
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# UI and end-to-end test scripts and the feature specs: kept locally only
+e2e
+specs
+
+# Agent and spec tooling: local working setup, not part of the application
+.claude
+.specify
+CLAUDE.md
+CLAUDE.local.md
+AGENTS.md
+
+# Installers and portable builds: made locally (see README), never committed
+*.msi
+*-setup.exe
+*-portable.zip
+DriftMD-portable/

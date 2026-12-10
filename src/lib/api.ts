@@ -1,0 +1,188 @@
+import { Channel, invoke } from "@tauri-apps/api/core";
+
+export interface Workspace {
+  id: string;
+  name: string;
+  folders: string[];
+  lastOpenedFile: string | null;
+  /** Documents open in tabs, in tab order. */
+  openFiles: string[];
+  /**
+   * Documents open in the right tab group; empty when there is one group.
+   * `openFiles` and `lastOpenedFile` then describe the left group.
+   */
+  rightFiles: string[];
+  /** The document shown in the right group. */
+  besideFile: string | null;
+  /** "right" when the right group had the focus. */
+  activeSide: string;
+  expanded: string[];
+}
+
+export interface AppConfig {
+  workspaces: Workspace[];
+  activeWorkspaceId: string | null;
+  sidebarCollapsed: boolean;
+  /** "light" or "dark"; anything else follows the system. */
+  theme: string;
+  /** Share of the width the left document gets when two are side by side; 0 means half. */
+  splitRatio: number;
+  /** "wide" or "full"; anything else is the normal text width. */
+  contentWidth: string;
+  /** Whether the terminal small window is expanded. */
+  terminalOpen: boolean;
+  /** Its size when expanded; null means the default size. */
+  terminalSize: TerminalSize | null;
+}
+
+export interface TerminalSize {
+  width: number;
+  height: number;
+}
+
+/** "claude": Claude Code with enforced limits. "generic": any agent, told its limits in AGENTS.md. */
+export type AgentMode = "claude" | "generic";
+
+export interface AgentStatus {
+  enabled: boolean;
+  /** What the environment is set up for; empty when not enabled. */
+  mode: AgentMode | "";
+  /** Generic only: the command that starts the agent (empty: started by hand). */
+  command: string;
+  /** The agent's own directory, inside DriftMD's settings folder. */
+  dir: string;
+  /** Folders the agent is given access to. */
+  folders: string[];
+  /** Folders of the workspace that are not on disk. */
+  missingFolders: string[];
+  /** The agent program found on this machine; null when not installed. */
+  agentProgram: string | null;
+  /** An earlier conversation of this workspace's agent can be continued. */
+  hasConversation: boolean;
+}
+
+export type SessionKind = "agent" | "shell" | "custom";
+
+export interface SessionInfo {
+  id: string;
+  workspaceId: string;
+  kind: SessionKind;
+  cwd: string;
+  /** True only for a Claude Code agent: the workspace's access limits are enforced. */
+  restricted: boolean;
+  running: boolean;
+}
+
+export interface TreeNode {
+  name: string;
+  path: string;
+  kind: "dir" | "file";
+  children: TreeNode[];
+  missing: boolean;
+}
+
+export interface FileData {
+  content: string;
+  mtime: number;
+}
+
+export type ErrorKind = "not_found" | "invalid" | "forbidden" | "conflict" | "io";
+
+export interface AppError {
+  kind: ErrorKind;
+  message: string;
+}
+
+export function isAppError(e: unknown): e is AppError {
+  return typeof e === "object" && e !== null && "kind" in e && "message" in e;
+}
+
+export function errorMessage(e: unknown): string {
+  if (isAppError(e)) return e.message;
+  if (e instanceof Error) return e.message;
+  return String(e);
+}
+
+export const api = {
+  getConfig: () => invoke<AppConfig>("get_config"),
+  createWorkspace: (name: string) => invoke<AppConfig>("create_workspace", { name }),
+  renameWorkspace: (id: string, name: string) =>
+    invoke<AppConfig>("rename_workspace", { id, name }),
+  deleteWorkspace: (id: string) => invoke<AppConfig>("delete_workspace", { id }),
+  setActiveWorkspace: (id: string) => invoke<AppConfig>("set_active_workspace", { id }),
+  addFolder: (id: string, path: string) => invoke<AppConfig>("add_folder", { id, path }),
+  removeFolder: (id: string, path: string) => invoke<AppConfig>("remove_folder", { id, path }),
+  saveUiState: (
+    id: string,
+    lastOpenedFile: string | null,
+    openFiles: string[],
+    expanded: string[],
+    rightFiles: string[],
+    besideFile: string | null,
+    activeSide: string,
+  ) =>
+    invoke<void>("save_ui_state", {
+      id,
+      lastOpenedFile,
+      openFiles,
+      expanded,
+      rightFiles,
+      besideFile,
+      activeSide,
+    }),
+  setSplitRatio: (ratio: number) => invoke<void>("set_split_ratio", { ratio }),
+  setSidebarCollapsed: (collapsed: boolean) =>
+    invoke<void>("set_sidebar_collapsed", { collapsed }),
+  setTheme: (theme: string) => invoke<void>("set_theme", { theme }),
+  setContentWidth: (width: string) => invoke<void>("set_content_width", { width }),
+  scanTree: (id: string) => invoke<TreeNode[]>("scan_tree", { id }),
+  readFile: (path: string) => invoke<FileData>("read_file", { path }),
+  /** `expectedMtime: null` overwrites whatever is on disk. */
+  writeFile: (path: string, content: string, expectedMtime: number | null) =>
+    invoke<{ mtime: number }>("write_file", { path, content, expectedMtime }),
+  /** Creates an empty document in a workspace folder and returns its path. */
+  createFile: (dir: string, name: string) => invoke<string>("create_file", { dir, name }),
+  createFolder: (dir: string, name: string) => invoke<string>("create_folder", { dir, name }),
+  /** Renames a document within its folder and returns its new path. */
+  renameFile: (path: string, name: string) => invoke<string>("rename_file", { path, name }),
+  /** Moves a document to the recycle bin. */
+  deleteFile: (path: string) => invoke<void>("delete_file", { path }),
+  /** Opens an http(s) address in the system's browser. */
+  openUrl: (url: string) => invoke<void>("open_url", { url }),
+  /** Show a workspace folder or file in the system's file manager. */
+  revealPath: (path: string) => invoke<void>("reveal_path", { path }),
+  getStartupFile: () => invoke<string | null>("get_startup_file"),
+  setTerminalState: (open: boolean, size: TerminalSize | null) =>
+    invoke<void>("set_terminal_state", { open, size }),
+  agentStatus: (workspaceId: string) => invoke<AgentStatus>("agent_status", { workspaceId }),
+  /**
+   * Creates the environment or brings it up to date. `setup` changes what it
+   * is for; without it an existing setup is kept.
+   */
+  agentEnable: (workspaceId: string, setup?: { mode: AgentMode; command: string }) =>
+    invoke<AgentStatus>("agent_enable", { workspaceId, mode: setup?.mode ?? null, command: setup?.command ?? null }),
+  agentReset: (workspaceId: string) => invoke<AgentStatus>("agent_reset", { workspaceId }),
+  /**
+   * Starts a session, or re-attaches to the one the workspace already has
+   * (its earlier output is then replayed to `onOutput`).
+   */
+  sessionStart: (
+    workspaceId: string,
+    kind: SessionKind,
+    cwd: string | null,
+    /** Agent only: continue the most recent conversation instead of a new one. */
+    resume: boolean,
+    cols: number,
+    rows: number,
+    onOutput: (data: Uint8Array) => void,
+  ) => {
+    const channel = new Channel<ArrayBuffer | number[]>();
+    channel.onmessage = (data) => onOutput(new Uint8Array(data));
+    return invoke<SessionInfo>("session_start", { workspaceId, kind, cwd, resume, cols, rows, onOutput: channel });
+  },
+  sessionWrite: (id: string, data: string) => invoke<void>("session_write", { id, data }),
+  sessionResize: (id: string, cols: number, rows: number) =>
+    invoke<void>("session_resize", { id, cols, rows }),
+  sessionKill: (id: string) => invoke<void>("session_kill", { id }),
+  sessionList: () => invoke<SessionInfo[]>("session_list"),
+};
