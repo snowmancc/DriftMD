@@ -38,3 +38,6 @@ AGENTS.md
 *-setup.exe
 *-portable.zip
 DriftMD-portable/
+
+# The artwork the app icon was cut from: kept locally only
+src-tauri/icons/driftMDi.jpeg
