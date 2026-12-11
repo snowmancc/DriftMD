@@ -129,7 +129,8 @@ function buildTree(root: string): TreeNode {
     n.children.sort(
       (a, b) =>
         Number(a.kind === "file") - Number(b.kind === "file") ||
-        a.name.toLowerCase().localeCompare(b.name.toLowerCase()),
+        // Like the real backend: case does not matter, and digits count as numbers.
+        a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }),
     );
     n.children.forEach(sort);
   };
