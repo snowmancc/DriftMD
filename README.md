@@ -90,6 +90,7 @@ npm run portable
 - **環境放在 DriftMD 的設定資料夾**（`%APPDATA%\dev.driftmd.editor\agents\<workspace-id>\`），內含給 agent 的說明 `CLAUDE.md` 與權限設定 `agent-settings.json`。你的文件資料夾內不會新增任何檔案，其中既有的 `.claude` 設定也不會被載入。
 - **agent 只能讀寫這個 workspace 的資料夾**，不能執行系統指令，不能修改自己的說明與權限設定，也不會帶入你帳號連接的外部服務。查詢網路資料與修改文件前，Claude Code 會逐次詢問你。
 - **資料夾增減或 workspace 改名後**，環境會自動更新；執行中的 agent 需重新啟動才會生效，小視窗會提示。
+- **查到的資料會註明出處**：給 agent 的說明（`CLAUDE.md` 與通用 agent 的 `AGENTS.md` 都有）要求它把查詢到的資料寫進文件時註明來源：網路資料寫出標題、網址與查詢日期，workspace 內的文件用連結指向，並在文件最後的「資料來源」一節列出；查不到來源的內容要標明「未查證」，不得捏造。已啟用的環境會在下次啟動 agent 時更新。
 - **想補充指示**：編輯環境目錄裡 `CLAUDE.md` 的「我的補充指示」一段，標記區段以外的內容不會被覆蓋。
 - 「⋯」選單可改開**一般命令列**或**其他目錄**。這兩種不套用上述限制，小視窗會標示。
 - 每個 workspace 各有一個工作階段；縮小或切換 workspace 時繼續執行，關閉 DriftMD 時結束。
