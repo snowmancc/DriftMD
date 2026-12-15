@@ -7,7 +7,12 @@ import {
   type SessionInfo,
   type SessionKind,
 } from "../lib/api";
-import { connectTerminal, disposeTerminal } from "../lib/terminals";
+import {
+  connectTerminal,
+  disposeTerminal,
+  pasteIntoTerminal,
+  setInputReadyListener,
+} from "../lib/terminals";
 import { useStore } from "./store";
 
 interface TerminalState {
@@ -21,6 +26,11 @@ interface TerminalState {
   stale: Record<string, boolean>;
   /** Workspaces with a start or stop in progress. */
   busy: Record<string, boolean>;
+  /**
+   * Text handed to a workspace's agent that is not in its input yet, with a
+   * short name to show for it.
+   */
+  pending: Record<string, { text: string; name: string }>;
 
   /** Pick up sessions that are already running (after the view reloads). */
   restore(): Promise<void>;
@@ -40,6 +50,15 @@ interface TerminalState {
   stop(workspaceId: string): Promise<void>;
   /** Forget a finished session so the start screen shows again. */
   dismiss(workspaceId: string): void;
+  /**
+   * Put `text` into the workspace's agent input, without sending it, so the
+   * user can add a question. Shows the small window; if the agent is not
+   * running or not taking input yet, the text waits until it is.
+   */
+  submit(workspaceId: string, text: string, name: string): void;
+  /** Put the waiting text into the agent's input if it can take it now. */
+  deliver(workspaceId: string): void;
+  cancelPending(workspaceId: string): void;
   /** Rebuild the agent environment from scratch. */
   reset(workspaceId: string): Promise<void>;
   sessionExited(id: string, code: number | null): void;
@@ -77,6 +96,7 @@ export const useTerminal = create<TerminalState>((set, get) => {
     exitCodes: {},
     stale: {},
     busy: {},
+    pending: {},
 
     async restore() {
       const list = await api.sessionList().catch(() => []);
@@ -140,6 +160,28 @@ export const useTerminal = create<TerminalState>((set, get) => {
       set({ sessions, stale: { ...get().stale, [workspaceId]: false } });
     },
 
+    submit(workspaceId, text, name) {
+      set({ pending: { ...get().pending, [workspaceId]: { text, name } } });
+      useStore.getState().setTerminal(true);
+      get().deliver(workspaceId);
+    },
+
+    deliver(workspaceId) {
+      const item = get().pending[workspaceId];
+      const session = get().sessions[workspaceId];
+      // Only an agent: a command line would run the pasted lines.
+      if (!item || !session?.running || session.kind !== "agent") return;
+      if (!pasteIntoTerminal(workspaceId, session.id, item.text)) return;
+      get().cancelPending(workspaceId);
+    },
+
+    cancelPending(workspaceId) {
+      if (!get().pending[workspaceId]) return;
+      const pending = { ...get().pending };
+      delete pending[workspaceId];
+      set({ pending });
+    },
+
     async reset(workspaceId) {
       setBusy(workspaceId, true);
       try {
@@ -192,8 +234,26 @@ export const useTerminal = create<TerminalState>((set, get) => {
         sessions: drop(get().sessions),
         stale: drop(get().stale),
         busy: drop(get().busy),
+        pending: drop(get().pending),
       });
       disposeTerminal(workspaceId);
     },
   };
+});
+
+/**
+ * Waiting text goes in once the agent has started and gone quiet: a program
+ * that is still starting may show other prompts first.
+ */
+const quietTimers = new Map<string, ReturnType<typeof setTimeout>>();
+setInputReadyListener((workspaceId) => {
+  if (!useTerminal.getState().pending[workspaceId]) return;
+  clearTimeout(quietTimers.get(workspaceId));
+  quietTimers.set(
+    workspaceId,
+    setTimeout(() => {
+      quietTimers.delete(workspaceId);
+      useTerminal.getState().deliver(workspaceId);
+    }, 700),
+  );
 });

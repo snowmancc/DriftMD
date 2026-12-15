@@ -1,6 +1,6 @@
 import { useEffect, useImperativeHandle, useRef, type Ref } from "react";
 import { Crepe } from "@milkdown/crepe";
-import { editorViewCtx, remarkStringifyOptionsCtx } from "@milkdown/kit/core";
+import { editorViewCtx, remarkStringifyOptionsCtx, serializerCtx } from "@milkdown/kit/core";
 import { remarkGFMPlugin } from "@milkdown/kit/preset/gfm";
 import { Node as ProseNode } from "@milkdown/kit/prose/model";
 import { Plugin } from "@milkdown/kit/prose/state";
@@ -10,6 +10,7 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import "@milkdown/crepe/theme/common/style.css";
 import "@milkdown/crepe/theme/frame.css";
 import { resolveLocalImage } from "../lib/paths";
+import { sectionName, sectionRange } from "../lib/section";
 
 export interface MarkdownEditorHandle {
   /** Current Markdown, or null while the editor is still starting. */
@@ -20,6 +21,17 @@ export interface MarkdownEditorHandle {
   setDocJSON(json: unknown): boolean;
   /** Apply changes reported by another editor's `onLocalSteps`. */
   applySteps(steps: unknown[]): boolean;
+  /**
+   * The section at a point of the window: the heading above it and all that
+   * is under that heading, as Markdown. Null while starting or when empty.
+   */
+  sectionAt(x: number, y: number): { name: string; markdown: string } | null;
+  /** Whether some of the text is selected. */
+  hasSelection(): boolean;
+  /** The selected part of the document as Markdown, or null when nothing is selected. */
+  selectionMarkdown(): string | null;
+  /** Paste plain text at the cursor, as if pasted from the clipboard. */
+  pasteText(text: string): void;
 }
 
 /** Marks a change that came from the document's other editor. */
@@ -100,6 +112,81 @@ export function MarkdownEditor({
           view.dispatch(tr.setMeta(MIRRORED, true).setMeta("addToHistory", false));
           return true;
         }),
+      sectionAt: (x, y) => {
+        const crepe = crepeRef.current;
+        if (!crepe) return null;
+        try {
+          return crepe.editor.action((ctx) => {
+            const view = ctx.get(editorViewCtx);
+            const doc = view.state.doc;
+            if (doc.childCount === 0) return null;
+            const pos = view.posAtCoords({ left: x, top: y })?.pos ?? view.state.selection.head;
+            const index = doc.resolve(Math.min(pos, doc.content.size)).index(0);
+            const levels: (number | null)[] = [];
+            doc.forEach((node) => levels.push(node.type.name === "heading" ? Number(node.attrs.level) : null));
+            const range = sectionRange(levels, index);
+            const nodes: ProseNode[] = [];
+            for (let i = range.start; i < range.end; i++) nodes.push(doc.child(i));
+            const markdown = ctx.get(serializerCtx)(doc.type.create(doc.attrs, nodes)).trim();
+            if (!markdown) return null;
+            const name =
+              range.heading !== null
+                ? doc.child(range.heading).textContent
+                : nodes.map((node) => node.textContent).join(" ");
+            return { name: sectionName(name), markdown };
+          });
+        } catch {
+          return null;
+        }
+      },
+      hasSelection: () => {
+        const crepe = crepeRef.current;
+        if (!crepe) return false;
+        try {
+          return !viewOf(crepe).state.selection.empty;
+        } catch {
+          return false;
+        }
+      },
+      selectionMarkdown: () => {
+        const crepe = crepeRef.current;
+        if (!crepe) return null;
+        try {
+          return crepe.editor.action((ctx) => {
+            const view = ctx.get(editorViewCtx);
+            const { selection, doc } = view.state;
+            if (selection.empty) return null;
+            let markdown = "";
+            try {
+              // Whole blocks keep their Markdown: headings, lists, tables.
+              const content = selection.content().content;
+              const part = doc.type.createAndFill(doc.attrs, content);
+              if (part) markdown = ctx.get(serializerCtx)(part).trim();
+            } catch {
+              // A selection that is not a whole block on its own (part of a table).
+            }
+            if (!markdown) markdown = doc.textBetween(selection.from, selection.to, "\n\n", "\n").trim();
+            return markdown || null;
+          });
+        } catch {
+          return null;
+        }
+      },
+      pasteText: (text) => {
+        const crepe = crepeRef.current;
+        if (!crepe) return;
+        try {
+          const view = viewOf(crepe);
+          view.focus();
+          // With the text on the event too, the editor reads it as Markdown
+          // the same way it does for Ctrl+V.
+          const data = new DataTransfer();
+          data.setData("text/plain", text);
+          view.pasteText(text, new ClipboardEvent("paste", { clipboardData: data }));
+        } catch {
+          // Still starting; nothing to paste into.
+        }
+      },
     };
   });
 

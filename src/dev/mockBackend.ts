@@ -428,7 +428,8 @@ const handlers: Record<string, (a: Args) => unknown> = {
         generic
           ? `[mock generic agent] command=${setup.command || "(none)"}\r\nfolders=${folders.join(";")}\r\n> `
           : kind === "agent"
-          ? `[mock agent ${mode}] workspace=${workspace(workspaceId).name}\r\nfolders=${folders.join(";")}\r\n> `
+          ? // Like Claude Code, the agent takes pasted text in one piece.
+            `\x1b[?2004h[mock agent ${mode}] workspace=${workspace(workspaceId).name}\r\nfolders=${folders.join(";")}\r\n> `
           : `[mock shell] ${cwd}\r\nPS> `,
       ),
     );
@@ -437,7 +438,15 @@ const handlers: Record<string, (a: Args) => unknown> = {
   session_write: (a) => {
     const s = sessions.get(String(a.id)) as (MockSession & { say?: (t: string) => void }) | undefined;
     if (!s || !s.info.running) return null;
-    for (const ch of String(a.data)) {
+    const data = String(a.data);
+    const paste = /^\x1b\[200~([\s\S]*)\x1b\[201~$/.exec(data);
+    if (paste) {
+      // A paste stays in the input line, line breaks and all, until Enter.
+      s.line += paste[1];
+      s.say?.(`[pasted ${paste[1].split("\r").length} lines]`);
+      return null;
+    }
+    for (const ch of data) {
       if (ch === "\r") {
         const line = s.line;
         s.line = "";
@@ -446,7 +455,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
           endSession(s, 0);
           return null;
         }
-        s.say?.(`\r\nyou said: ${line}\r\n> `);
+        s.say?.(`\r\nyou said: ${line.replace(/\r/g, " ⏎ ")}\r\n> `);
       } else {
         s.line += ch;
         s.say?.(ch);

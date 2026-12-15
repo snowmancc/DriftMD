@@ -18,6 +18,13 @@ interface Entry {
 
 const entries = new Map<string, Entry>();
 
+/** Told when a workspace's program has written output while it takes pasted text. */
+let inputReady: ((workspaceId: string) => void) | null = null;
+
+export function setInputReadyListener(listener: (workspaceId: string) => void): void {
+  inputReady = listener;
+}
+
 function entry(workspaceId: string): Entry {
   const existing = entries.get(workspaceId);
   if (existing) return existing;
@@ -101,12 +108,30 @@ export async function connectTerminal(
     resume,
     e.term.cols,
     e.term.rows,
-    (data) => e.term.write(data),
+    (data) =>
+      e.term.write(data, () => {
+        // A program that turns on bracketed paste is ready for pasted text
+        // and will not take its lines as separate entries.
+        if (e.term.modes.bracketedPasteMode) inputReady?.(workspaceId);
+      }),
   );
   e.sessionId = info.id;
   // The view may have been resized while the session was starting.
   api.sessionResize(info.id, e.term.cols, e.term.rows).catch(() => {});
   return info;
+}
+
+/**
+ * Paste `text` into the session's input as one paste, without sending it.
+ * Only done while the program has bracketed paste on: otherwise each line of
+ * the text would be sent as it arrives. Returns whether it was pasted.
+ */
+export function pasteIntoTerminal(workspaceId: string, sessionId: string, text: string): boolean {
+  const e = entries.get(workspaceId);
+  if (!e || e.sessionId !== sessionId || !e.term.modes.bracketedPasteMode) return false;
+  e.term.paste(text);
+  e.term.focus();
+  return true;
 }
 
 export function focusTerminal(workspaceId: string): void {

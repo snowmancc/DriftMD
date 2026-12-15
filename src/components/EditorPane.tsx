@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, errorMessage, isAppError } from "../lib/api";
 import { createAutosaver } from "../lib/autosave";
@@ -6,6 +6,7 @@ import { joinDocument, splitDocument, type DocumentParts } from "../lib/document
 import { findHeading } from "../lib/links";
 import { isMirrored, joinMirror, mirrorPeer, mirrorSteps, setMirrored } from "../lib/mirror";
 import { samePath } from "../lib/paths";
+import { agentPasteText } from "../lib/section";
 import type { Side, Tab } from "../lib/split";
 import {
   announceSaved,
@@ -15,6 +16,8 @@ import {
   useStore,
   type SaveStatus,
 } from "../state/store";
+import { useTerminal } from "../state/terminal";
+import { EditorMenu, type EditorMenuState } from "./EditorMenu";
 import { MarkdownEditor, type MarkdownEditorHandle } from "./MarkdownEditor";
 
 type Doc =
@@ -329,6 +332,36 @@ export function EditorPane({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autosaver]);
 
+  const [menu, setMenu] = useState<EditorMenuState | null>(null);
+  const closeMenu = useCallback(() => setMenu(null), []);
+  const openMenu = (e: ReactMouseEvent) => {
+    // Only over the text; the front matter keeps the usual menu.
+    if (!(e.target instanceof Element) || !e.target.closest(".editor-host")) return;
+    const editor = editorRef.current;
+    if (!editor) return;
+    e.preventDefault();
+    setMenu({
+      x: e.clientX,
+      y: e.clientY,
+      section: editor.sectionAt(e.clientX, e.clientY),
+      selection: editor.hasSelection(),
+      selected: editor.selectionMarkdown(),
+    });
+  };
+  const pasteFromClipboard = async () => {
+    try {
+      const text = await navigator.clipboard.readText();
+      if (text) editorRef.current?.pasteText(text);
+    } catch {
+      useStore.getState().setError("無法讀取剪貼簿，請改用 Ctrl+V 貼上。");
+    }
+  };
+  const submitToAgent = (section: { name: string; markdown: string }) => {
+    const workspaceId = useStore.getState().config.activeWorkspaceId;
+    if (!workspaceId) return;
+    useTerminal.getState().submit(workspaceId, agentPasteText(path, section.markdown), section.name);
+  };
+
   const keepMine = () => {
     autosaver.cancel();
     void write(true);
@@ -410,7 +443,7 @@ export function EditorPane({
           </div>
         )}
         {doc.state === "ready" && (
-          <div className="doc-body">
+          <div className="doc-body" onContextMenu={openMenu}>
             {doc.parts.frontMatter && (
               <details className="front-matter">
                 <summary>Front matter</summary>
@@ -430,6 +463,14 @@ export function EditorPane({
           </div>
         )}
       </div>
+      {menu && (
+        <EditorMenu
+          menu={menu}
+          close={closeMenu}
+          onPaste={() => void pasteFromClipboard()}
+          onSubmit={submitToAgent}
+        />
+      )}
     </div>
   );
 }

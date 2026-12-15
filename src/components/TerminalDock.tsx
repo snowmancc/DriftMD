@@ -246,6 +246,7 @@ export function TerminalDock() {
   const busy = useTerminal((s) => (id ? Boolean(s.busy[id]) : false));
   const exitCode = useTerminal((s) => (session ? s.exitCodes[session.id] : undefined));
   const anyRunning = useTerminal((s) => Object.values(s.sessions).some((x) => x.running));
+  const pending = useTerminal((s) => (id ? s.pending[id] : undefined));
   const [menuOpen, setMenuOpen] = useState(false);
   /** Choosing what kind of agent an already enabled environment is for. */
   const [choosing, setChoosing] = useState(false);
@@ -372,6 +373,17 @@ export function TerminalDock() {
     setChoosing(true);
   };
   const generic = status?.mode === "generic";
+  const copyPending = async () => {
+    if (!pending) return;
+    try {
+      await navigator.clipboard.writeText(pending.text);
+      terminal.cancelPending(id);
+      useStore.getState().setError(`已把「${pending.name}」複製到剪貼簿，可以貼到 agent 的輸入列。`);
+    } catch {
+      useStore.getState().setError("無法複製到剪貼簿。");
+    }
+  };
+  const agentRunning = Boolean(session?.running && session.kind === "agent");
   const resetEnv = async () => {
     setMenuOpen(false);
     const ok = await ask(
@@ -473,6 +485,17 @@ export function TerminalDock() {
           <button disabled={busy} onClick={() => void terminal.start(id, "agent", undefined, !generic)}>
             {generic ? "重新啟動" : "重新啟動並繼續對話"}
           </button>
+        </div>
+      )}
+      {pending && (
+        <div className="terminal-banner" role="status">
+          <span>
+            {agentRunning
+              ? `agent 可以輸入時，會把「${pending.name}」貼到輸入列。`
+              : `啟動 agent 後，會把「${pending.name}」貼到輸入列。`}
+          </span>
+          <button onClick={() => void copyPending()}>改為複製</button>
+          <button onClick={() => terminal.cancelPending(id)}>取消</button>
         </div>
       )}
       {session && !session.running && (
