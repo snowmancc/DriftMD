@@ -97,6 +97,8 @@ function workspace(id: string): Workspace {
 }
 
 const emptyDirs = new Set<string>();
+/** Files that are not Markdown in a folder (by lowercase path), which the tree does not show. */
+const mockOtherFiles = new Map<string, number>();
 
 function buildTree(root: string): TreeNode {
   const node: TreeNode = { name: basename(root), path: root, kind: "dir", children: [], missing: true };
@@ -213,11 +215,11 @@ function dropSessions(workspaceId: string): void {
  * A simple stand-in for the backend's link update after `from` was renamed
  * to `to`: inline links whose target moved get the new relative address.
  */
-function relinkMock(from: string, to: string): { updated: string[]; failed: string[] } {
-  const updated: string[] = [];
+function relinkMock(from: string, to: string): { updated: { path: string; links: number; names: number }[]; failed: string[] } {
+  const updated: { path: string; links: number; names: number }[] = [];
   for (const [path, file] of files) {
     const before = movedPath(path, to, from) ?? path;
-    let changed = false;
+    let changed = 0;
     const relinkPart = (part: string) =>
       part.replace(/\]\(([^)\s]+)\)/g, (whole, address: string) => {
         if (/^[a-z][a-z0-9+.-]+:/i.test(address) || address.startsWith("#")) return whole;
@@ -229,7 +231,7 @@ function relinkMock(from: string, to: string): { updated: string[]; failed: stri
         let next = linkTo(moved, path);
         if (address.startsWith("./") && !next.startsWith("..")) next = `./${next}`;
         if (decodeURIComponent(next + anchor) === decodeURIComponent(address)) return whole;
-        changed = true;
+        changed += 1;
         return `](${next}${anchor})`;
       });
     // Code spans are left alone.
@@ -237,13 +239,50 @@ function relinkMock(from: string, to: string): { updated: string[]; failed: stri
       .split(/(`[^`\n]*`)/)
       .map((part) => (part.startsWith("`") ? part : relinkPart(part)))
       .join("");
-    if (changed) {
+    if (changed > 0) {
+      lastEdits.set(path, { before: file.content, after: content });
       files.set(path, { content, mtime: ++clock });
-      updated.push(path);
+      updated.push({ path, links: changed, names: 0 });
     }
   }
-  for (const path of updated) void emit("file-changed", { path });
+  for (const { path } of updated) void emit("file-changed", { path });
   return { updated, failed: [] };
+}
+
+/** The last rename, for taking it back: what moved, and documents it rewrote. */
+let lastChange: { id: string; from: string; to: string } | null = null;
+const lastEdits = new Map<string, { before: string; after: string }>();
+let nextChange = 1;
+
+/** Start recording a rename; returns its id. */
+function beginChange(from: string, to: string): string {
+  lastEdits.clear();
+  lastChange = { id: String(nextChange++), from, to };
+  return lastChange.id;
+}
+
+function forgetChange(): void {
+  lastChange = null;
+  lastEdits.clear();
+}
+
+/** Move every file and empty folder inside `from` to `to`. */
+function moveAll(from: string, to: string): void {
+  for (const key of [...files.keys()]) {
+    const moved = movedPath(key, from, to);
+    if (moved) {
+      const file = files.get(key)!;
+      files.delete(key);
+      files.set(moved, file);
+    }
+  }
+  for (const dir of [...emptyDirs]) {
+    const moved = movedPath(dir, from, to);
+    if (moved) {
+      emptyDirs.delete(dir);
+      emptyDirs.add(moved);
+    }
+  }
 }
 
 /** The id in a YouTube address, refusing what the backend refuses. */
@@ -408,6 +447,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
     return { mtime };
   },
   create_file: (a) => {
+    forgetChange();
     const name = String(a.name).trim();
     if (!name) throw new MockError("invalid", "請輸入檔名");
     if (/[\\/:*?"<>|]/.test(name)) throw new MockError("invalid", '檔名不可包含 \\ / : * ? " < > |');
@@ -417,6 +457,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
     return path;
   },
   create_folder: (a) => {
+    forgetChange();
     const name = String(a.name).trim();
     if (!name) throw new MockError("invalid", "請輸入檔名");
     if (/[\\/:*?"<>|]/.test(name)) throw new MockError("invalid", '檔名不可包含 \\ / : * ? " < > |');
@@ -439,13 +480,14 @@ const handlers: Record<string, (a: Args) => unknown> = {
     const ext = /\.(md|markdown)$/i.exec(key)?.[0] ?? ".md";
     const target =
       key.slice(0, key.length - basename(key).length) + (/\.(md|markdown)$/i.test(name) ? name : name + ext);
-    if (target === key) return { path: key, updated: [], failed: [] };
+    if (target === key) return { path: key, moves: [], updated: [], failed: [], changeId: null };
     const taken = findKey(target);
     if (taken && taken !== key) throw new MockError("invalid", `「${basename(target)}」已經存在`);
     const file = files.get(key)!;
     files.delete(key);
     files.set(target, file);
-    return { path: target, ...relinkMock(key, target) };
+    const changeId = beginChange(key, target);
+    return { path: target, moves: [[key, target]], changeId, ...relinkMock(key, target) };
   },
   rename_folder: (a) => {
     const path = String(a.path);
@@ -456,30 +498,54 @@ const handlers: Record<string, (a: Args) => unknown> = {
       throw new MockError("forbidden", "加入 workspace 的資料夾本身不能在這裡改名或刪除");
     }
     const target = path.slice(0, path.length - basename(path).length) + name;
-    if (target === path) return { path, updated: [], failed: [] };
+    if (target === path) return { path, moves: [], updated: [], failed: [], changeId: null };
     const caseOnly = target.toLowerCase() === path.toLowerCase();
     const taken =
       findKey(target) !== undefined ||
       [...emptyDirs].some((d) => samePath(d, target)) ||
       [...files.keys()].some((f) => isInside(f, target));
     if (taken && !caseOnly) throw new MockError("invalid", `「${name}」已經存在`);
-    for (const key of [...files.keys()]) {
-      const moved = movedPath(key, path, target);
-      if (moved) {
-        const file = files.get(key)!;
-        files.delete(key);
-        files.set(moved, file);
-      }
-    }
-    for (const dir of [...emptyDirs]) {
-      const moved = movedPath(dir, path, target);
-      if (moved) {
-        emptyDirs.delete(dir);
-        emptyDirs.add(moved);
-      }
-    }
-    return { path: target, ...relinkMock(path, target) };
+    moveAll(path, target);
+    const changeId = beginChange(path, target);
+    return { path: target, moves: [[path, target]], changeId, ...relinkMock(path, target) };
   },
+  undo_change: (a) => {
+    if (!lastChange || lastChange.id !== String(a.id)) {
+      throw new MockError("invalid", "這個變更已經不能復原：之後又做了其他檔案操作");
+    }
+    const { from, to } = lastChange;
+    const edits = new Map(lastEdits);
+    forgetChange();
+    moveAll(to, from);
+    const updated: { path: string; links: number; names: number }[] = [];
+    for (const [path, edit] of edits) {
+      const now = movedPath(path, to, from) ?? path;
+      const file = files.get(now);
+      if (file && file.content === edit.after) {
+        files.set(now, { content: edit.before, mtime: ++clock });
+        updated.push({ path: now, links: 1, names: 0 });
+        void emit("file-changed", { path: now });
+      }
+    }
+    return { moves: [[to, from]], updated, failed: [], problems: [] };
+  },
+  folder_report: (a) => {
+    const dir = String(a.path);
+    const inside = [...files.keys()].filter((f) => isInside(f, dir));
+    const incoming = [...files.entries()]
+      .filter(([path, f]) => !isInside(path, dir) && /\]\(([^)\s]+)\)/.test(f.content))
+      .filter(([path, f]) =>
+        [...f.content.matchAll(/\]\(([^)\s#]+)/g)].some((m) => {
+          const target = resolveLocalImage(m[1], path);
+          return target !== null && isInside(target, dir);
+        }),
+      )
+      .map(([path]) => path);
+    return { documents: inside.length, others: mockOtherFiles.get(dir.toLowerCase()) ?? 0, incoming };
+  },
+  plan_stamp: () => null,
+  plan_read: () => null,
+  plan_dismiss: () => null,
   topic_changes: (a) => {
     const folder = String(a.folder);
     const journal = `${folder}\\學習日誌`;
@@ -526,6 +592,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
     return { video: { ...base, title, channel: "Tech Talks", lengthSeconds: 2400, problem: null, track }, note };
   },
   delete_folder: (a) => {
+    forgetChange();
     const path = String(a.path);
     if (config.workspaces.some((w) => w.folders.some((f) => samePath(f, path)))) {
       throw new MockError("forbidden", "加入 workspace 的資料夾本身不能在這裡改名或刪除");
@@ -535,6 +602,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
     return null;
   },
   delete_file: (a) => {
+    forgetChange();
     const key = findKey(String(a.path));
     if (!key) throw new MockError("not_found", "檔案不存在");
     files.delete(key);
@@ -713,6 +781,7 @@ export function installMockBackend(): void {
       agentEnv,
       agentSetup,
       nextPicks,
+      otherFiles: mockOtherFiles,
       externalEdit(path: string, content: string) {
         const key = findKey(path) ?? path;
         const created = !files.has(key);

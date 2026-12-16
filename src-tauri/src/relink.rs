@@ -3,7 +3,7 @@
 //! the document changes. Links inside code, web addresses and paths outside
 //! the workspace are left alone.
 
-use crate::fsops::{atomic_write, is_markdown};
+use crate::fsops::is_markdown;
 use crate::tree::is_ignored_dir;
 use std::path::{Path, PathBuf};
 
@@ -343,6 +343,7 @@ fn new_address(
 /// The text of a document with its links updated, or None when none needed
 /// to change. `doc_old` is where the document was before the rename,
 /// `doc_new` where it is now.
+#[cfg(test)]
 pub fn relink_text(
     text: &str,
     doc_old: &Path,
@@ -351,6 +352,65 @@ pub fn relink_text(
     to: &Path,
     roots: &[String],
 ) -> Option<String> {
+    relink_counted(text, doc_old, doc_new, from, to, roots).map(|(text, _)| text)
+}
+
+fn path_of(parts: &[String]) -> PathBuf {
+    PathBuf::from(parts.join(std::path::MAIN_SEPARATOR_STR))
+}
+
+/// Where `path` is after `from` was renamed or moved to `to`, or None when it
+/// is not `from` or inside it. Letter case does not matter.
+pub fn moved_path(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
+    let here = parts_of(&path.to_string_lossy());
+    let from = parts_of(&from.to_string_lossy());
+    let to = parts_of(&to.to_string_lossy());
+    moved(&here, &from, &to).map(|p| path_of(&p))
+}
+
+/// Whether `path` is `dir` or lies inside it. Letter case does not matter.
+pub fn is_inside(path: &Path, dir: &Path) -> bool {
+    starts_with(&parts_of(&path.to_string_lossy()), &parts_of(&dir.to_string_lossy()))
+}
+
+/// Whether two paths name the same place. Letter case does not matter.
+pub fn same_path(a: &Path, b: &Path) -> bool {
+    key(&parts_of(&a.to_string_lossy())) == key(&parts_of(&b.to_string_lossy()))
+}
+
+/// How many links of the document at `doc` point at `target` or inside it.
+pub fn links_into(text: &str, doc: &Path, target: &Path) -> usize {
+    let doc = parts_of(&doc.to_string_lossy());
+    let target = parts_of(&target.to_string_lossy());
+    if doc.len() < 2 {
+        return 0;
+    }
+    let dir = &doc[..doc.len() - 1];
+    addresses(text)
+        .iter()
+        .filter(|found| {
+            let address = &text[found.start..found.end];
+            if address.is_empty() || address.starts_with('#') {
+                return false;
+            }
+            if !is_windows_absolute(address) && has_scheme(address) {
+                return false;
+            }
+            let path_text = &address[..address.find(['#', '?']).unwrap_or(address.len())];
+            !path_text.is_empty() && starts_with(&resolve(dir, &percent_decode(path_text)), &target)
+        })
+        .count()
+}
+
+/// Like [`relink_text`], with how many link addresses changed.
+pub fn relink_counted(
+    text: &str,
+    doc_old: &Path,
+    doc_new: &Path,
+    from: &Path,
+    to: &Path,
+    roots: &[String],
+) -> Option<(String, usize)> {
     let doc_old = parts_of(&doc_old.to_string_lossy());
     let doc_new = parts_of(&doc_new.to_string_lossy());
     let from = parts_of(&from.to_string_lossy());
@@ -361,21 +421,30 @@ pub fn relink_text(
     }
     let mut out = String::with_capacity(text.len());
     let mut last = 0;
-    let mut changed = false;
+    let mut changed = 0;
     for found in addresses(text) {
         let address = &text[found.start..found.end];
         if let Some(new) = new_address(address, found.angled, &doc_old, &doc_new, &from, &to, &roots) {
             out.push_str(&text[last..found.start]);
             out.push_str(&new);
             last = found.end;
-            changed = true;
+            changed += 1;
         }
     }
-    if !changed {
+    if changed == 0 {
         return None;
     }
     out.push_str(&text[last..]);
-    Some(out)
+    Some((out, changed))
+}
+
+/// Every Markdown document under `roots` (ignored folders left out).
+pub fn markdown_under(roots: &[String]) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for root in roots {
+        markdown_files(Path::new(root), &mut files);
+    }
+    files
 }
 
 fn markdown_files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -398,48 +467,6 @@ fn markdown_files(dir: &Path, out: &mut Vec<PathBuf>) {
             out.push(path);
         }
     }
-}
-
-/// What updating the links after a rename did.
-#[derive(Debug, Default, PartialEq)]
-pub struct Relinked {
-    /// Documents whose links were updated.
-    pub updated: Vec<PathBuf>,
-    /// Documents that needed an update but could not be written.
-    pub failed: Vec<PathBuf>,
-}
-
-/// After `from` (a document or a folder) was renamed to `to`, update the
-/// links in every Markdown document under `roots`. Documents without an
-/// affected link are not touched.
-pub fn relink_all(roots: &[String], from: &Path, to: &Path) -> Relinked {
-    let mut files = Vec::new();
-    for root in roots {
-        markdown_files(Path::new(root), &mut files);
-    }
-    let from_parts = parts_of(&from.to_string_lossy());
-    let to_parts = parts_of(&to.to_string_lossy());
-    let mut result = Relinked::default();
-    for file in files {
-        let here = parts_of(&file.to_string_lossy());
-        // A document inside a renamed folder was at the old place before.
-        let before = moved(&here, &to_parts, &from_parts)
-            .map(|p| PathBuf::from(p.join(std::path::MAIN_SEPARATOR_STR)))
-            .unwrap_or_else(|| file.clone());
-        let Ok(bytes) = std::fs::read(&file) else {
-            continue;
-        };
-        let Ok(text) = String::from_utf8(bytes) else {
-            continue;
-        };
-        if let Some(next) = relink_text(&text, &before, &file, from, to, roots) {
-            match atomic_write(&file, next.as_bytes()) {
-                Ok(()) => result.updated.push(file),
-                Err(_) => result.failed.push(file),
-            }
-        }
-    }
-    result
 }
 
 #[cfg(test)]
@@ -560,38 +587,5 @@ mod tests {
         let nested = "[x](a(1).md)";
         let found: Vec<&str> = addresses(nested).iter().map(|a| &nested[a.start..a.end]).collect();
         assert_eq!(found, ["a(1).md"]);
-    }
-
-    #[test]
-    fn relink_all_updates_documents_on_disk_and_counts_them() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("notes");
-        std::fs::create_dir_all(root.join("新")).unwrap();
-        std::fs::create_dir_all(root.join("其他")).unwrap();
-        std::fs::write(root.join("新").join("a.md"), "[b](b.md) [o](../其他/c.md)\n").unwrap();
-        std::fs::write(root.join("新").join("b.md"), "b\n").unwrap();
-        std::fs::write(root.join("其他").join("c.md"), "[a](../舊/a.md#x)\n").unwrap();
-        std::fs::write(root.join("index.md"), "- [a](舊/a.md)\n- [web](https://x.y)\n").unwrap();
-        std::fs::write(root.join("plain.md"), "nothing\n").unwrap();
-        let roots = vec![root.to_string_lossy().to_string()];
-
-        let result = relink_all(&roots, &root.join("舊"), &root.join("新"));
-        let mut updated: Vec<String> = result
-            .updated
-            .iter()
-            .map(|p| p.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/"))
-            .collect();
-        updated.sort();
-        assert_eq!(updated, ["index.md", "其他/c.md"]);
-        assert!(result.failed.is_empty());
-        assert_eq!(std::fs::read_to_string(root.join("其他").join("c.md")).unwrap(), "[a](../新/a.md#x)\n");
-        assert_eq!(
-            std::fs::read_to_string(root.join("index.md")).unwrap(),
-            "- [a](新/a.md)\n- [web](https://x.y)\n"
-        );
-        assert_eq!(
-            std::fs::read_to_string(root.join("新").join("a.md")).unwrap(),
-            "[b](b.md) [o](../其他/c.md)\n"
-        );
     }
 }

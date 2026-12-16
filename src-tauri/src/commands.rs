@@ -6,7 +6,7 @@ use crate::models::{
 };
 use crate::pty::{Sessions, Spawn};
 use crate::watcher::{self, WatchState};
-use crate::{agent_env, config, fsops, relink, topic, tree, youtube};
+use crate::{agent_env, config, fsops, plan, reorg, topic, tree, youtube};
 use serde::Serialize;
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::Emitter;
@@ -21,6 +21,8 @@ pub struct AppState {
     /// Files opened explicitly (file association / command line) this session.
     pub extra_files: Mutex<HashSet<PathBuf>>,
     pub startup_file: Mutex<Option<String>>,
+    /// The last rename or applied plan, while it can still be taken back.
+    pub last_change: Mutex<Option<reorg::Change>>,
 }
 
 impl AppState {
@@ -62,6 +64,22 @@ impl AppState {
     fn agent_dir(&self, id: &str) -> AppResult<PathBuf> {
         let base = self.config_path.parent().unwrap_or(Path::new("."));
         agent_env::env_dir(base, id)
+    }
+
+    /// Another change to the files ends the chance to take back the last one.
+    fn forget_change(&self) {
+        self.last_change.lock().unwrap().take();
+    }
+
+    /// Keep a change for taking back; returns its id.
+    fn remember(&self, change: Option<reorg::Change>) -> Option<String> {
+        let id = change.as_ref().map(|c| c.id.to_string());
+        *self.last_change.lock().unwrap() = change;
+        id
+    }
+
+    fn plan_file(&self, workspace_id: &str) -> AppResult<PathBuf> {
+        Ok(agent_env::plan_dir(&self.agent_dir(workspace_id)?).join(agent_env::PLAN_FILE))
     }
 
     pub fn allow_file(&self, path: &Path) {
@@ -304,6 +322,7 @@ pub fn write_file(
 /// Create an empty document in a workspace folder; returns its path.
 #[tauri::command]
 pub fn create_file(state: State<AppState>, dir: String, name: String) -> AppResult<String> {
+    state.forget_change();
     let path = fsops::create_file(Path::new(&dir), &name, &state.all_roots())?;
     Ok(path.to_string_lossy().to_string())
 }
@@ -311,69 +330,234 @@ pub fn create_file(state: State<AppState>, dir: String, name: String) -> AppResu
 /// Create an empty folder in a workspace folder; returns its path.
 #[tauri::command]
 pub fn create_folder(state: State<AppState>, dir: String, name: String) -> AppResult<String> {
+    state.forget_change();
     let path = fsops::create_folder(Path::new(&dir), &name, &state.all_roots())?;
     Ok(path.to_string_lossy().to_string())
 }
 
-/// What a rename did: where the document or folder is now, and which
-/// documents had their links to it updated.
-#[derive(Serialize)]
+/// What a rename or an applied plan did: what moved where (in order), which
+/// documents had their links or concept names updated, and the id to take
+/// it back with.
+#[derive(Serialize, Default)]
 #[serde(rename_all = "camelCase")]
-pub struct Renamed {
+pub struct Changed {
+    /// For a rename: where the document or folder is now.
     pub path: String,
-    pub updated: Vec<String>,
+    pub moves: Vec<[String; 2]>,
+    pub updated: Vec<reorg::Updated>,
     pub failed: Vec<String>,
+    pub change_id: Option<String>,
 }
 
-/// The folders of the workspace that holds `path` (all workspace folders if
-/// none holds it), where links to it can be.
-fn roots_holding(state: &AppState, path: &Path) -> Vec<String> {
+fn text(path: &Path) -> String {
+    path.to_string_lossy().to_string()
+}
+
+fn scope_of(ws: &Workspace) -> reorg::Scope {
+    reorg::Scope {
+        roots: ws.folders.clone(),
+        topic: ws.topic.as_ref().map(PathBuf::from),
+    }
+}
+
+/// The workspace that holds `path`, where links to it can be (all workspace
+/// folders, without a topic, if none holds it).
+fn scope_holding(state: &AppState, path: &Path) -> reorg::Scope {
     let canon = fsops::canonical(path);
     let guard = state.config.lock().unwrap();
     let inside = |folder: &String| {
         let root = Path::new(folder).canonicalize().ok();
         matches!((&canon, root), (Some(p), Some(r)) if p.starts_with(&r))
     };
-    guard
-        .workspaces
-        .iter()
-        .find(|w| w.folders.iter().any(inside))
-        .map(|w| w.folders.clone())
-        .unwrap_or_else(|| guard.workspaces.iter().flat_map(|w| w.folders.clone()).collect())
-}
-
-fn relinked(target: PathBuf, from: &Path, roots: &[String]) -> Renamed {
-    let result = if target == from {
-        relink::Relinked::default()
-    } else {
-        relink::relink_all(roots, from, &target)
-    };
-    let text = |paths: Vec<PathBuf>| paths.iter().map(|p| p.to_string_lossy().to_string()).collect();
-    Renamed {
-        path: target.to_string_lossy().to_string(),
-        updated: text(result.updated),
-        failed: text(result.failed),
+    match guard.workspaces.iter().find(|w| w.folders.iter().any(inside)) {
+        Some(ws) => scope_of(ws),
+        None => reorg::Scope {
+            roots: guard.workspaces.iter().flat_map(|w| w.folders.clone()).collect(),
+            topic: None,
+        },
     }
 }
 
-/// Rename a document within its folder, then update the links to it.
+/// Rename (or move) one document or folder as a change of one step.
+fn rename_one(state: &AppState, from: PathBuf, to: PathBuf) -> AppResult<Changed> {
+    let scope = scope_holding(state, &from);
+    let applied = reorg::apply(&[reorg::Step::Move { from, to: to.clone(), rename: true }], &scope);
+    if let Some((_, reason)) = applied.skipped.into_iter().next() {
+        return Err(AppError::invalid(reason));
+    }
+    Ok(Changed {
+        path: text(&to),
+        moves: applied.moves.iter().map(|(a, b)| [text(a), text(b)]).collect(),
+        updated: applied.updated,
+        failed: applied.failed.iter().map(|p| text(p)).collect(),
+        change_id: state.remember(applied.change),
+    })
+}
+
+/// Rename a document within its folder, then update the links to it (and,
+/// for a concept of a learning topic, the properties that name it).
 #[tauri::command(async)]
-pub fn rename_file(state: State<AppState>, path: String, name: String) -> AppResult<Renamed> {
+pub fn rename_file(state: State<AppState>, path: String, name: String) -> AppResult<Changed> {
     state.check(&path)?;
     let from = PathBuf::from(&path);
-    let roots = roots_holding(&state, &from);
-    let target = fsops::rename_file(&from, &name)?;
-    Ok(relinked(target, &from, &roots))
+    let old_name = from
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| AppError::invalid("無效的路徑"))?;
+    let new_name = fsops::renamed_file_name(old_name, &name)?;
+    let to = from.with_file_name(&new_name);
+    if new_name == old_name {
+        return Ok(Changed { path: text(&to), ..Changed::default() });
+    }
+    if !from.is_file() {
+        return Err(AppError::not_found("檔案不存在"));
+    }
+    rename_one(&state, from, to)
 }
 
 /// Rename a folder inside a workspace folder, then update the links to the
 /// documents in it.
 #[tauri::command(async)]
-pub fn rename_folder(state: State<AppState>, path: String, name: String) -> AppResult<Renamed> {
+pub fn rename_folder(state: State<AppState>, path: String, name: String) -> AppResult<Changed> {
+    let name = fsops::valid_name(&name)?.to_string();
     let from = PathBuf::from(&path);
-    let roots = roots_holding(&state, &from);
-    let target = fsops::rename_folder(&from, &name, &state.all_roots())?;
-    Ok(relinked(target, &from, &roots))
+    fsops::check_subfolder(&from, &state.all_roots())?;
+    let to = from.with_file_name(&name);
+    if from == to {
+        return Ok(Changed { path: text(&to), ..Changed::default() });
+    }
+    rename_one(&state, from, to)
+}
+
+/// What taking the last change back did.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Undone {
+    pub moves: Vec<[String; 2]>,
+    pub updated: Vec<reorg::Updated>,
+    pub failed: Vec<String>,
+    pub problems: Vec<String>,
+}
+
+/// Take back the last rename or applied plan, if `id` is still the last one.
+#[tauri::command(async)]
+pub fn undo_change(state: State<AppState>, id: String) -> AppResult<Undone> {
+    let change = {
+        let mut last = state.last_change.lock().unwrap();
+        if last.as_ref().map(|c| c.id.to_string()) != Some(id) {
+            return Err(AppError::invalid("這個變更已經不能復原：之後又做了其他檔案操作"));
+        }
+        last.take().unwrap()
+    };
+    let undone = reorg::undo(&change);
+    Ok(Undone {
+        moves: undone.moves.iter().map(|(a, b)| [text(a), text(b)]).collect(),
+        updated: undone.updated,
+        failed: undone.failed.iter().map(|p| text(p)).collect(),
+        problems: undone.problems,
+    })
+}
+
+/// What deleting a folder would affect: its documents, its other files and
+/// the documents outside it that link into it.
+#[tauri::command(async)]
+pub fn folder_report(state: State<AppState>, path: String) -> AppResult<reorg::FolderReport> {
+    let dir = PathBuf::from(&path);
+    fsops::check_subfolder(&dir, &state.all_roots())?;
+    let scope = scope_holding(&state, &dir);
+    Ok(reorg::folder_report(&dir, &scope.roots))
+}
+
+/// Something that changes whenever the agent hands in a new plan; None when
+/// there is no plan waiting.
+#[tauri::command]
+pub fn plan_stamp(state: State<AppState>, workspace_id: String) -> AppResult<Option<String>> {
+    Ok(plan::stamp(&state.plan_file(&workspace_id)?))
+}
+
+/// The plan waiting for the user, if any.
+#[tauri::command(async)]
+pub fn plan_read(state: State<AppState>, workspace_id: String) -> AppResult<Option<plan::Plan>> {
+    let ws = state.workspace(&workspace_id)?;
+    Ok(plan::read(&state.plan_file(&workspace_id)?, &scope_of(&ws)))
+}
+
+/// The steps of the plan that can be steps, with their index in the plan.
+fn plan_steps(file: &Path) -> AppResult<Vec<(usize, reorg::Step)>> {
+    plan::selected_steps(file, &[true; 4096]).map_err(AppError::invalid)
+}
+
+/// What applying the selected items would do, without doing it.
+#[tauri::command(async)]
+pub fn plan_preview(state: State<AppState>, workspace_id: String, selected: Vec<bool>) -> AppResult<reorg::Preview> {
+    let ws = state.workspace(&workspace_id)?;
+    let indexed = plan_steps(&state.plan_file(&workspace_id)?)?;
+    let steps: Vec<reorg::Step> = indexed.iter().map(|(_, s)| s.clone()).collect();
+    let chosen: Vec<bool> = indexed.iter().map(|(i, _)| selected.get(*i).copied().unwrap_or(false)).collect();
+    let seen = reorg::preview(&steps, &chosen, &scope_of(&ws));
+    // Back to the plan's own numbering.
+    let mut problems = vec![None; selected.len().max(indexed.last().map_or(0, |(i, _)| i + 1))];
+    for ((i, _), problem) in indexed.iter().zip(seen.problems) {
+        problems[*i] = problem;
+    }
+    Ok(reorg::Preview {
+        problems,
+        updated: seen.updated,
+        broken: seen.broken.into_iter().map(|(k, docs)| (indexed[k].0, docs)).collect(),
+    })
+}
+
+/// What applying a plan did.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanApplied {
+    pub done: Vec<usize>,
+    /// Items that were not done, with why.
+    pub skipped: Vec<(usize, String)>,
+    pub deleted: Vec<String>,
+    #[serde(flatten)]
+    pub changed: Changed,
+}
+
+/// Apply the selected items of the plan the user looked at (`stamp`), then
+/// put the plan away.
+#[tauri::command(async)]
+pub fn plan_apply(
+    state: State<AppState>,
+    workspace_id: String,
+    stamp: String,
+    selected: Vec<bool>,
+) -> AppResult<PlanApplied> {
+    let ws = state.workspace(&workspace_id)?;
+    let file = state.plan_file(&workspace_id)?;
+    if plan::stamp(&file).as_deref() != Some(stamp.as_str()) {
+        return Err(AppError::conflict("agent 在你檢視時更新了整理計畫，請看過新的計畫再套用"));
+    }
+    let indexed = plan::selected_steps(&file, &selected).map_err(AppError::invalid)?;
+    let steps: Vec<reorg::Step> = indexed.iter().map(|(_, s)| s.clone()).collect();
+    let applied = reorg::apply(&steps, &scope_of(&ws));
+    let _ = std::fs::remove_file(&file);
+    Ok(PlanApplied {
+        done: applied.done.iter().map(|k| indexed[*k].0).collect(),
+        skipped: applied.skipped.iter().map(|(k, why)| (indexed[*k].0, why.clone())).collect(),
+        deleted: applied.deleted.iter().map(|p| text(p)).collect(),
+        changed: Changed {
+            path: String::new(),
+            moves: applied.moves.iter().map(|(a, b)| [text(a), text(b)]).collect(),
+            updated: applied.updated,
+            failed: applied.failed.iter().map(|p| text(p)).collect(),
+            change_id: state.remember(applied.change),
+        },
+    })
+}
+
+/// Put the plan away without applying it.
+#[tauri::command]
+pub fn plan_dismiss(state: State<AppState>, workspace_id: String) -> AppResult<()> {
+    match std::fs::remove_file(state.plan_file(&workspace_id)?) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(AppError::io(e)),
+        _ => Ok(()),
+    }
 }
 
 #[derive(Serialize)]
@@ -506,6 +690,7 @@ pub fn youtube_prepare(state: State<AppState>, url: String, dir: String, today: 
 /// Move a folder inside a workspace folder to the recycle bin.
 #[tauri::command(async)]
 pub fn delete_folder(state: State<AppState>, path: String) -> AppResult<()> {
+    state.forget_change();
     fsops::delete_folder(Path::new(&path), &state.all_roots())
 }
 
@@ -513,6 +698,7 @@ pub fn delete_folder(state: State<AppState>, path: String) -> AppResult<()> {
 #[tauri::command]
 pub fn delete_file(state: State<AppState>, path: String) -> AppResult<()> {
     state.check(&path)?;
+    state.forget_change();
     fsops::delete_file(Path::new(&path))
 }
 

@@ -5,7 +5,9 @@ mod fsops;
 mod http;
 mod models;
 mod pty;
+mod plan;
 mod relink;
+mod reorg;
 mod topic;
 mod tree;
 mod watcher;
@@ -109,6 +111,7 @@ pub fn run() {
                 config_path,
                 extra_files: Mutex::new(HashSet::new()),
                 startup_file: Mutex::new(None),
+                last_change: Mutex::new(None),
             };
 
             let args: Vec<String> = std::env::args().collect();
@@ -160,6 +163,13 @@ pub fn run() {
             commands::delete_file,
             commands::rename_folder,
             commands::delete_folder,
+            commands::undo_change,
+            commands::folder_report,
+            commands::plan_stamp,
+            commands::plan_read,
+            commands::plan_preview,
+            commands::plan_apply,
+            commands::plan_dismiss,
             commands::create_topic,
             commands::topic_changes,
             commands::youtube_existing,

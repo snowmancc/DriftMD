@@ -3,8 +3,10 @@ import {
   api,
   errorMessage,
   type AppConfig,
+  type Changed,
   type NewTopic,
-  type Renamed,
+  type Plan,
+  type PlanApplied,
   type TerminalSize,
   type TreeNode,
   type Workspace,
@@ -38,6 +40,7 @@ import {
 } from "../lib/split";
 import type { ThemeSetting } from "../lib/theme";
 import { isView, OVERVIEW } from "../lib/views";
+import { planTitle, updatedText, type ChangeNotice } from "../lib/changes";
 
 export type SaveStatus = "saved" | "dirty" | "saving" | "error";
 
@@ -143,6 +146,19 @@ interface State {
   setDocStatus(id: string, status: SaveStatus | null): void;
   /** Save pending edits of every open document. */
   flushAll(): Promise<void>;
+  /** What the last rename, applied plan or undo did, until it goes away. */
+  notice: ChangeNotice | null;
+  dismissNotice(): void;
+  /** Take back the change a notice is about. */
+  undoChange(id: string): Promise<void>;
+  /** The reorganization plan the agent handed in, waiting for the user. */
+  plan: Plan | null;
+  /** Look for a new plan of the active workspace. */
+  checkPlan(): Promise<void>;
+  /** Apply the selected items of the shown plan. Null if it could not be applied. */
+  applyPlan(selected: boolean[]): Promise<PlanApplied | null>;
+  /** Put the shown plan away without applying it. */
+  dismissPlan(): Promise<void>;
 }
 
 export function activeWorkspace(config: AppConfig): Workspace | null {
@@ -299,14 +315,41 @@ export const useStore = create<State>((set, get) => {
     if (!settled()) throw new Error("有文件還有未能儲存的變更，請先處理後再重新命名。");
   };
 
-  /** Say how many documents had their links updated by a rename. */
-  const reportLinks = (result: Renamed) => {
-    if (result.failed.length > 0) {
-      const names = result.failed.map((p) => basename(p)).join("、");
-      set({ error: `有 ${result.failed.length} 份文件的連結無法更新：${names}` });
-    } else if (result.updated.length > 0) {
-      set({ error: `已更新 ${result.updated.length} 份文件中的連結。` });
+  let noticeKey = 0;
+
+  /** Show what a change did, with the way to take it back while that is possible. */
+  const notify = (notice: Omit<ChangeNotice, "key">) => set({ notice: { ...notice, key: ++noticeKey } });
+
+  /** Lines about documents whose links could not be written. */
+  const failedNotes = (failed: string[]) =>
+    failed.length > 0 ? [`有 ${failed.length} 份文件的連結無法更新：${failed.map((p) => basename(p)).join("、")}`] : [];
+
+  /** Say what a rename did, and offer to take it back. */
+  const reportRename = (result: Changed) => {
+    notify({
+      title: `已重新命名為「${basename(result.path).replace(/\.(md|markdown)$/i, "")}」。${updatedText(result.updated)}`,
+      updated: result.updated,
+      notes: failedNotes(result.failed),
+      changeId: result.changeId,
+      trashed: false,
+    });
+  };
+
+  /**
+   * Tabs, expanded folders and the tree follow documents and folders that
+   * moved, in the order they moved. Editors keep their undo history.
+   */
+  const followMoves = (moves: [string, string][]) => {
+    if (moves.length === 0) return;
+    let layout = get().layout;
+    let expanded = new Set(get().expanded);
+    for (const [from, to] of moves) {
+      for (const tab of openPaths(layout)) if (isInside(tab, from)) gone.add(tab);
+      layout = renameLayoutFolder(layout, from, to);
+      expanded = new Set([...expanded].map((p) => movedPath(p, from, to) ?? p));
     }
+    setLayout(layout, { expanded });
+    persistUi();
   };
 
   const fail = (e: unknown) => set({ error: errorMessage(e) });
@@ -686,7 +729,7 @@ export const useStore = create<State>((set, get) => {
           persistUi();
         }
         set({ renaming: null });
-        reportLinks(result);
+        if (result.changeId) reportRename(result);
         await get().reloadTree();
         return true;
       } catch (e) {
@@ -701,14 +744,9 @@ export const useStore = create<State>((set, get) => {
         await saveAllFirst();
         const result = await api.renameFolder(path, name);
         if (get().config.activeWorkspaceId !== id) return true;
-        if (!samePath(result.path, path)) {
-          for (const tab of get().tabs) if (isInside(tab, path)) gone.add(tab);
-          const expanded = new Set([...get().expanded].map((p) => movedPath(p, path, result.path) ?? p));
-          setLayout(renameLayoutFolder(get().layout, path, result.path), { expanded });
-          persistUi();
-        }
+        followMoves(result.moves);
         set({ renaming: null });
-        reportLinks(result);
+        if (result.changeId) reportRename(result);
         await get().reloadTree();
         return true;
       } catch (e) {
@@ -905,6 +943,102 @@ export const useStore = create<State>((set, get) => {
 
     flushAll() {
       return flushDocs();
+    },
+
+    notice: null,
+
+    dismissNotice() {
+      set({ notice: null });
+    },
+
+    async undoChange(changeId) {
+      const id = get().config.activeWorkspaceId;
+      set({ notice: null });
+      try {
+        await saveAllFirst();
+        const result = await api.undoChange(changeId);
+        if (get().config.activeWorkspaceId !== id) return;
+        followMoves(result.moves);
+        notify({
+          title: `已復原。${result.problems.length > 0 ? "有些項目無法復原，見明細。" : ""}`,
+          updated: result.updated,
+          notes: [...result.problems, ...failedNotes(result.failed)],
+          changeId: null,
+          trashed: false,
+        });
+        await get().reloadTree();
+      } catch (e) {
+        fail(e);
+      }
+    },
+
+    plan: null,
+
+    async checkPlan() {
+      const id = get().config.activeWorkspaceId;
+      if (!id) return;
+      let stamp: string | null;
+      try {
+        stamp = await api.planStamp(id);
+      } catch {
+        return;
+      }
+      const shown = get().plan;
+      if (stamp === (shown?.stamp ?? null) || get().config.activeWorkspaceId !== id) return;
+      if (stamp === null) {
+        set({ plan: null });
+        return;
+      }
+      try {
+        const plan = await api.planRead(id);
+        if (get().config.activeWorkspaceId === id) set({ plan });
+      } catch (e) {
+        fail(e);
+      }
+    },
+
+    async applyPlan(selected) {
+      const id = get().config.activeWorkspaceId;
+      const plan = get().plan;
+      if (!id || !plan) return null;
+      try {
+        await saveAllFirst();
+        // Documents that will be deleted are saved, then their tabs close.
+        const deleting = plan.items.filter((item, i) => selected[i] && item.op === "delete").map((item) => item.path);
+        const result = await api.planApply(id, plan.stamp, selected);
+        set({ plan: null });
+        if (get().config.activeWorkspaceId !== id) return result;
+        const deleted = new Set([...deleting, ...result.deleted]);
+        const closing = get().tabs.filter((t) => [...deleted].some((d) => isInside(t, d)));
+        for (const tab of closing) gone.add(tab);
+        dropTabs(idsOf(closing));
+        followMoves(result.moves);
+        const notes = [
+          ...result.skipped.map(([i, why]) => `略過第 ${i + 1} 項（${why}）`),
+          ...failedNotes(result.failed),
+        ];
+        notify({
+          title: planTitle(result),
+          updated: result.updated,
+          notes,
+          changeId: result.changeId,
+          trashed: result.deleted.length > 0,
+        });
+        await get().reloadTree();
+        return result;
+      } catch (e) {
+        fail(e);
+        // A plan rewritten meanwhile is shown again, from the start.
+        set({ plan: null });
+        void get().checkPlan();
+        return null;
+      }
+    },
+
+    async dismissPlan() {
+      const id = get().config.activeWorkspaceId;
+      set({ plan: null });
+      if (id) await api.planDismiss(id).catch(fail);
     },
   };
 });

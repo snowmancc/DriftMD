@@ -105,13 +105,88 @@ export interface FileData {
   mtime: number;
 }
 
-/** Where a renamed document or folder is now, and whose links to it were updated. */
-export interface Renamed {
+/** A document whose links (or, in a learning topic, concept names) were updated. */
+export interface Updated {
   path: string;
-  /** Documents whose links were updated. */
-  updated: string[];
-  /** Documents whose links needed updating but could not be written. */
+  /** How many link addresses changed in it. */
+  links: number;
+  /** How many concept names in its properties changed. */
+  names: number;
+}
+
+/** What a rename or an applied plan did. */
+export interface Changed {
+  /** For a rename: where the document or folder is now. */
+  path: string;
+  /** What moved where, in order: [from, to]. */
+  moves: [string, string][];
+  updated: Updated[];
+  /** Documents that needed updating but could not be written. */
   failed: string[];
+  /** For taking it back; null when there is nothing to take back. */
+  changeId: string | null;
+}
+
+/** What taking the last change back did. */
+export interface Undone {
+  moves: [string, string][];
+  updated: Updated[];
+  failed: string[];
+  /** What could not be put back, and why. */
+  problems: string[];
+}
+
+/** What deleting a folder would affect. */
+export interface FolderReport {
+  documents: number;
+  /** Files in it that are not Markdown (pictures, PDFs and so on). */
+  others: number;
+  /** Documents outside the folder that link into it. */
+  incoming: string[];
+}
+
+export type PlanOp = "mkdir" | "move" | "rename" | "delete";
+
+export interface PlanItem {
+  /** One of PlanOp, or what the agent wrote when it is none of them. */
+  op: string;
+  /** The folder made, or the item moved, renamed or deleted. */
+  path: string;
+  /** Where it goes, for a move or a rename. */
+  to: string | null;
+  reason: string;
+  isDir: boolean;
+  /** Changes the fixed layout of the learning topic. */
+  layout: boolean;
+  /** Earlier items this one cannot be done without. */
+  needs: number[];
+  /** Why it can never be done as written. */
+  invalid: string | null;
+}
+
+/** A reorganization plan handed in by the agent. */
+export interface Plan {
+  /** Changes whenever the agent rewrites the plan. */
+  stamp: string;
+  summary: string;
+  items: PlanItem[];
+  /** Why the file could not be read as a plan. */
+  error: string | null;
+}
+
+/** What applying the selected items would do. */
+export interface PlanPreview {
+  /** For each item: why it cannot be done now, or null. */
+  problems: (string | null)[];
+  updated: Updated[];
+  /** Delete items (by index) and the documents whose links to them would break. */
+  broken: [number, string[]][];
+}
+
+export interface PlanApplied extends Changed {
+  done: number[];
+  skipped: [number, string][];
+  deleted: string[];
 }
 
 export interface VideoTrack {
@@ -192,10 +267,22 @@ export const api = {
   /** Creates an empty document in a workspace folder and returns its path. */
   createFile: (dir: string, name: string) => invoke<string>("create_file", { dir, name }),
   createFolder: (dir: string, name: string) => invoke<string>("create_folder", { dir, name }),
-  /** Renames a document within its folder, then updates the links to it. */
-  renameFile: (path: string, name: string) => invoke<Renamed>("rename_file", { path, name }),
+  /** Renames a document within its folder, then updates the links (and concept names) to it. */
+  renameFile: (path: string, name: string) => invoke<Changed>("rename_file", { path, name }),
   /** Renames a folder inside a workspace folder, then updates the links into it. */
-  renameFolder: (path: string, name: string) => invoke<Renamed>("rename_folder", { path, name }),
+  renameFolder: (path: string, name: string) => invoke<Changed>("rename_folder", { path, name }),
+  /** Takes back the last rename or applied plan, if `id` is still the last one. */
+  undoChange: (id: string) => invoke<Undone>("undo_change", { id }),
+  /** What deleting a folder would affect. */
+  folderReport: (path: string) => invoke<FolderReport>("folder_report", { path }),
+  /** Changes when the agent hands in a plan; null when none is waiting. */
+  planStamp: (workspaceId: string) => invoke<string | null>("plan_stamp", { workspaceId }),
+  planRead: (workspaceId: string) => invoke<Plan | null>("plan_read", { workspaceId }),
+  planPreview: (workspaceId: string, selected: boolean[]) =>
+    invoke<PlanPreview>("plan_preview", { workspaceId, selected }),
+  planApply: (workspaceId: string, stamp: string, selected: boolean[]) =>
+    invoke<PlanApplied>("plan_apply", { workspaceId, stamp, selected }),
+  planDismiss: (workspaceId: string) => invoke<void>("plan_dismiss", { workspaceId }),
   /** When a topic folder's notes and its journal last changed (ms; 0 when none). */
   topicChanges: (folder: string) =>
     invoke<{ latestNote: number; latestJournal: number }>("topic_changes", { folder }),

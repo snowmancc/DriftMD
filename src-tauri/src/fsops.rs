@@ -149,29 +149,6 @@ pub fn renamed_file_name(old_name: &str, name: &str) -> AppResult<String> {
     Ok(format!("{name}.{ext}"))
 }
 
-/// Rename a document within its folder; returns the new path. Another file is
-/// never overwritten (changing only the letter case of the name is allowed).
-pub fn rename_file(path: &Path, name: &str) -> AppResult<PathBuf> {
-    let old_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or_else(|| AppError::invalid("無效的路徑"))?;
-    let new_name = renamed_file_name(old_name, name)?;
-    let target = path.with_file_name(&new_name);
-    if new_name == old_name {
-        return Ok(target);
-    }
-    if !path.is_file() {
-        return Err(AppError::not_found("檔案不存在"));
-    }
-    let case_only = new_name.to_lowercase() == old_name.to_lowercase();
-    if !case_only && target.exists() {
-        return Err(AppError::invalid(format!("「{new_name}」已經存在")));
-    }
-    std::fs::rename(path, &target).map_err(AppError::io)?;
-    Ok(target)
-}
-
 /// Move a document to the system's recycle bin.
 pub fn delete_file(path: &Path) -> AppResult<()> {
     if !path.is_file() {
@@ -182,7 +159,7 @@ pub fn delete_file(path: &Path) -> AppResult<()> {
 
 /// A folder that lies inside one of the workspace folders without being one
 /// of them: the only folders DriftMD renames or deletes.
-fn check_subfolder(path: &Path, roots: &[String]) -> AppResult<PathBuf> {
+pub fn check_subfolder(path: &Path, roots: &[String]) -> AppResult<PathBuf> {
     let canon = path
         .canonicalize()
         .map_err(|_| AppError::not_found("找不到資料夾"))?;
@@ -202,34 +179,6 @@ fn check_subfolder(path: &Path, roots: &[String]) -> AppResult<PathBuf> {
     Ok(canon)
 }
 
-/// Rename a folder inside a workspace folder; returns its new path. Nothing
-/// that already exists is overwritten (changing only the letter case of the
-/// name is allowed).
-pub fn rename_folder(path: &Path, name: &str, roots: &[String]) -> AppResult<PathBuf> {
-    let name = valid_name(name)?;
-    check_subfolder(path, roots)?;
-    let old_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or_else(|| AppError::invalid("無效的路徑"))?;
-    let target = path.with_file_name(name);
-    if name == old_name {
-        return Ok(target);
-    }
-    let case_only = name.to_lowercase() == old_name.to_lowercase();
-    if !case_only && target.exists() {
-        return Err(AppError::invalid(format!("「{name}」已經存在")));
-    }
-    std::fs::rename(path, &target).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::PermissionDenied {
-            AppError::new("io", "無法改名：資料夾或其中的檔案正被其他程式使用")
-        } else {
-            AppError::io(e)
-        }
-    })?;
-    Ok(target)
-}
-
 /// Move a folder inside a workspace folder, with everything in it, to the
 /// system's recycle bin.
 pub fn delete_folder(path: &Path, roots: &[String]) -> AppResult<()> {
@@ -237,7 +186,7 @@ pub fn delete_folder(path: &Path, roots: &[String]) -> AppResult<()> {
     trash::delete(path).map_err(|e| AppError::new("io", format!("無法刪除：{e}")))
 }
 
-fn valid_name(name: &str) -> AppResult<&str> {
+pub fn valid_name(name: &str) -> AppResult<&str> {
     let name = name.trim();
     if name.is_empty() {
         return Err(AppError::invalid("請輸入檔名"));
@@ -338,37 +287,6 @@ mod tests {
     }
 
     #[test]
-    fn folders_inside_the_workspace_can_be_renamed_but_never_over_something() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("notes");
-        let sub = root.join("未分類");
-        std::fs::create_dir_all(sub.join("deep")).unwrap();
-        std::fs::write(sub.join("a.md"), "a").unwrap();
-        std::fs::create_dir(root.join("taken")).unwrap();
-        std::fs::write(root.join("file.md"), "x").unwrap();
-        std::fs::create_dir(dir.path().join("outside")).unwrap();
-        let roots = vec![root.to_string_lossy().to_string()];
-
-        let renamed = rename_folder(&sub, " 型別系統 ", &roots).unwrap();
-        assert_eq!(renamed, root.join("型別系統"));
-        assert_eq!(std::fs::read_to_string(renamed.join("a.md")).unwrap(), "a");
-        assert!(renamed.join("deep").is_dir() && !sub.exists());
-
-        assert_eq!(rename_folder(&renamed, "taken", &roots).unwrap_err().kind, "invalid");
-        assert_eq!(rename_folder(&renamed, "file.md", &roots).unwrap_err().kind, "invalid");
-        assert!(renamed.is_dir());
-        // Only the letter case.
-        assert_eq!(rename_folder(&root.join("taken"), "TAKEN", &roots).unwrap(), root.join("TAKEN"));
-        for bad in ["", "a/b", "..", "x:y"] {
-            assert_eq!(rename_folder(&renamed, bad, &roots).unwrap_err().kind, "invalid", "{bad:?}");
-        }
-        assert_eq!(rename_folder(&root, "other", &roots).unwrap_err().kind, "forbidden");
-        assert_eq!(rename_folder(&dir.path().join("outside"), "x", &roots).unwrap_err().kind, "forbidden");
-        assert_eq!(rename_folder(&root.join("file.md"), "x", &roots).unwrap_err().kind, "invalid");
-        assert_eq!(rename_folder(&root.join("gone"), "x", &roots).unwrap_err().kind, "not_found");
-    }
-
-    #[test]
     fn the_workspace_folders_themselves_are_never_deleted() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("notes");
@@ -423,38 +341,6 @@ mod tests {
         std::fs::write(&p, "keep me").unwrap();
         assert_eq!(create_file(&sub, "note.md", &roots).unwrap_err().kind, "invalid");
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "keep me");
-    }
-
-    #[test]
-    fn rename_keeps_the_extension_and_never_overwrites() {
-        let dir = tempfile::tempdir().unwrap();
-        let a = dir.path().join("a.markdown");
-        let b = dir.path().join("b.md");
-        std::fs::write(&a, "A").unwrap();
-        std::fs::write(&b, "B").unwrap();
-
-        assert_eq!(rename_file(&a, "b.md").unwrap_err().kind, "invalid");
-        assert_eq!(rename_file(&a, "x/y").unwrap_err().kind, "invalid");
-        assert_eq!(std::fs::read_to_string(&a).unwrap(), "A");
-        assert_eq!(std::fs::read_to_string(&b).unwrap(), "B");
-
-        let c = rename_file(&a, " 新名字 ").unwrap();
-        assert_eq!(c, dir.path().join("新名字.markdown"));
-        assert!(!a.exists());
-        assert_eq!(std::fs::read_to_string(&c).unwrap(), "A");
-
-        // same name: nothing to do; letter case only: allowed
-        assert_eq!(rename_file(&b, "b").unwrap(), b);
-        let upper = rename_file(&b, "B").unwrap();
-        assert_eq!(upper.file_name().unwrap(), "B.md");
-        assert_eq!(std::fs::read_to_string(&upper).unwrap(), "B");
-        let names: Vec<_> = std::fs::read_dir(dir.path())
-            .unwrap()
-            .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
-            .collect();
-        assert!(names.contains(&"B.md".to_string()), "{names:?}");
-
-        assert_eq!(rename_file(&dir.path().join("gone.md"), "z").unwrap_err().kind, "not_found");
     }
 
     #[test]

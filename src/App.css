@@ -1036,12 +1036,21 @@ button.danger:hover:not(:disabled) {
   width: 240px;
 }
 
-.toast {
+.toasts {
   position: fixed;
   left: 50%;
   bottom: 20px;
   transform: translateX(-50%);
   z-index: 50;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.toast {
+  pointer-events: auto;
   display: flex;
   align-items: center;
   gap: 12px;
@@ -2704,4 +2713,258 @@ button.danger:hover:not(:disabled) {
   border-radius: 6px;
   background: var(--bg);
   color: var(--text);
+}
+
+/* ---------- After a rename or a reorganization plan ---------- */
+
+.toast.change-notice {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  max-width: min(620px, 92vw);
+}
+
+.change-notice-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.change-notice-title {
+  flex: 1;
+}
+
+.toast .change-notice-undo {
+  font-weight: 600;
+  text-decoration: underline;
+}
+
+.change-notice-details {
+  max-height: 40vh;
+  overflow-y: auto;
+  padding: 4px 6px 4px 0;
+  font-size: 12px;
+}
+
+.change-notice-details ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.change-notice-details li {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.toast .change-notice-details li button {
+  padding: 1px 4px;
+  text-decoration: underline;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.change-notice-count {
+  opacity: 0.75;
+  white-space: nowrap;
+}
+
+.change-notice-details p {
+  margin: 4px 0 0;
+}
+
+.modal.plan-dialog {
+  width: min(820px, 100%);
+  max-height: calc(100vh - 48px);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.plan-dialog h2,
+.plan-dialog p {
+  margin: 0;
+}
+
+.plan-dialog h3 {
+  margin: 0 0 6px;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.plan-summary {
+  font-weight: 600;
+}
+
+.plan-hint,
+.plan-dialog .muted {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.plan-bulk {
+  display: flex;
+  gap: 6px;
+}
+
+.plan-bulk button {
+  font-size: 12px;
+  padding: 2px 8px;
+}
+
+.plan-items {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 42vh;
+  overflow-y: auto;
+}
+
+.plan-item {
+  padding: 6px 8px 6px 10px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: 6px;
+}
+
+.plan-item.op-delete {
+  border-left-color: var(--danger);
+  background: var(--error-bg);
+}
+
+.plan-item.off {
+  opacity: 0.6;
+}
+
+.plan-item label {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.plan-op {
+  flex: none;
+  font-weight: 600;
+  font-size: 12px;
+}
+
+.op-delete .plan-op {
+  color: var(--danger);
+}
+
+.plan-path {
+  overflow-wrap: anywhere;
+}
+
+.plan-reason {
+  margin: 2px 0 0 24px !important;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.plan-warn,
+.plan-note {
+  margin: 4px 0 0 24px !important;
+  font-size: 12px;
+}
+
+.plan-warn {
+  padding: 3px 6px;
+  background: var(--warning-bg);
+  border: 1px solid var(--warning-border);
+  border-radius: 4px;
+}
+
+.plan-warn ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+
+.plan-note {
+  color: var(--text-muted);
+}
+
+.plan-error {
+  color: var(--danger);
+}
+
+.plan-preview {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.plan-preview section {
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  max-height: 30vh;
+  overflow: auto;
+  font-size: 12px;
+}
+
+.plan-tree {
+  margin: 0;
+  padding-left: 14px;
+  list-style: none;
+}
+
+.plan-preview section > .plan-tree {
+  padding-left: 0;
+}
+
+.plan-node {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 1px 4px;
+  border-radius: 3px;
+}
+
+.plan-mark {
+  font-size: 11px;
+  padding: 0 4px;
+  border-radius: 3px;
+  border: 1px solid currentColor;
+}
+
+.plan-node.mark-new,
+.plan-node.mark-moved-in,
+.plan-node.mark-renamed {
+  background: var(--info-bg);
+}
+
+.plan-node.mark-moved-out {
+  color: var(--text-muted);
+}
+
+.plan-node.mark-deleted {
+  color: var(--danger);
+  text-decoration: line-through;
+}
+
+.plan-node.mark-deleted .plan-mark {
+  text-decoration: none;
+}
+
+.plan-effect {
+  font-size: 13px;
+}
+
+.confirm-more {
+  margin-top: 6px;
+  font-size: 13px;
+}
+
+.confirm-more ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  max-height: 20vh;
+  overflow-y: auto;
 }

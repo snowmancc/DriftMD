@@ -19,6 +19,8 @@ import { nextThemeSetting, resolveTheme, THEME_LABEL, themeSetting } from "./lib
 import { activeWorkspace, useStore } from "./state/store";
 import { TopicWatcher } from "./state/topic";
 import { remindToIntegrate } from "./components/Learning";
+import { ChangeNotice } from "./components/ChangeNotice";
+import { PlanDialog } from "./components/PlanDialog";
 import "./App.css";
 
 async function pickFolder(): Promise<void> {
@@ -435,14 +437,18 @@ export default function App() {
       {hasWorkspace && <TerminalDock />}
       <TopicWatcher />
       <VideoDialog />
-      {error && (
-        <div className="toast" role="alert">
-          <span>{error}</span>
-          <button aria-label="關閉" onClick={() => setError(null)}>
-            ×
-          </button>
-        </div>
-      )}
+      {hasWorkspace && <PlanDialog />}
+      <div className="toasts">
+        <ChangeNotice />
+        {error && (
+          <div className="toast" role="alert">
+            <span>{error}</span>
+            <button aria-label="關閉" onClick={() => setError(null)}>
+              ×
+            </button>
+          </div>
+        )}
+      </div>
     </div>
   );
 }

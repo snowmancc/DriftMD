@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ask } from "@tauri-apps/plugin-dialog";
-import { api, errorMessage, type TreeNode } from "../lib/api";
+import { api, errorMessage, type FolderReport, type TreeNode } from "../lib/api";
 import { markdownLinkTo } from "../lib/links";
-import { countFiles, isInside, samePath } from "../lib/paths";
+import { basename, countFiles, isInside, samePath } from "../lib/paths";
 import { useStore } from "../state/store";
 import { LearningItems } from "./Learning";
 import { useVideoDialog } from "./VideoDialog";
@@ -271,6 +271,19 @@ function ConfirmDelete({ node, close }: { node: TreeNode; close: () => void }) {
   });
   const openInside = useStore((s) => (folder ? s.tabs.filter((t) => isInside(t, node.path)).length : 0));
   const documents = folder ? countFiles(node.children) : 0;
+  // What the tree does not show: other files in it, and links into it from outside.
+  const [report, setReport] = useState<FolderReport | null>(null);
+  useEffect(() => {
+    if (!folder) return;
+    let current = true;
+    api
+      .folderReport(node.path)
+      .then((r) => current && setReport(r))
+      .catch(() => {});
+    return () => {
+      current = false;
+    };
+  }, [folder, node.path]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -299,10 +312,26 @@ function ConfirmDelete({ node, close }: { node: TreeNode; close: () => void }) {
           {folder ? (
             <p>
               {documents > 0 ? `內含 ${documents} 份 Markdown 文件。` : "裡面沒有 Markdown 文件。"}
-              整個資料夾（包括其中的其他檔案）會移到資源回收筒，可以從那裡救回。
+              {report && report.others > 0 && `另外還有 ${report.others} 個其他檔案（圖片、PDF 等，樹裡看不到），會一起刪除。`}
+              整個資料夾會移到資源回收筒，可以從那裡救回。
               {openInside > 0 && `其中開著的 ${openInside} 份文件會先儲存，再關閉頁籤。`}
             </p>
-          ) : (
+          ) : null}
+          {folder && report && report.incoming.length > 0 && (
+            <details className="confirm-more">
+              <summary>
+                資料夾以外有 {report.incoming.length} 份文件連到這裡面的文件，刪除後這些連結會失效。
+              </summary>
+              <ul>
+                {report.incoming.map((p) => (
+                  <li key={p} title={p}>
+                    {stripExtension(basename(p))}
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
+          {!folder && (
             <p>
               檔案會移到資源回收筒。
               {unsaved && "這份文件尚未儲存的變更會一併捨棄。"}

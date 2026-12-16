@@ -57,6 +57,127 @@ fn scalar(value: &str) -> String {
     }
 }
 
+/// Properties whose value names a concept: a note's parent concept, and the
+/// concept a blueprint breaks down. `關係` holds `type: name` pairs.
+const NAME_KEYS: [&str; 2] = ["上層概念", "概念"];
+const RELATIONS_KEY: &str = "關係";
+
+/// The concept name a property value gives, without quotes, a trailing
+/// comment or a `.md` extension; lowercased for comparing.
+fn name_key(value: &str) -> String {
+    let value = value.trim();
+    let bare = if value.len() >= 2
+        && ((value.starts_with('"') && value.ends_with('"')) || (value.starts_with('\'') && value.ends_with('\'')))
+    {
+        value[1..value.len() - 1].replace("\\\"", "\"").replace("''", "'")
+    } else {
+        match value.find(" #") {
+            Some(at) => value[..at].trim_end().to_string(),
+            None => value.to_string(),
+        }
+    };
+    let lower = bare.trim().to_lowercase();
+    lower
+        .strip_suffix(".markdown")
+        .or_else(|| lower.strip_suffix(".md"))
+        .unwrap_or(&lower)
+        .to_string()
+}
+
+/// `value` with the name in it changed to `new`, written the way the old one
+/// was: same quotes, extension and trailing comment.
+fn renamed_value(value: &str, new: &str) -> String {
+    let lead = &value[..value.len() - value.trim_start().len()];
+    let trimmed = value.trim();
+    let quoted = trimmed.starts_with(['"', '\'']);
+    let (core, comment) = match trimmed.find(" #") {
+        Some(at) if !quoted => (trimmed[..at].trim_end(), &trimmed[at..]),
+        _ => (trimmed, ""),
+    };
+    let inner = core.trim_matches(['"', '\'']);
+    let ext = [".markdown", ".md"]
+        .into_iter()
+        .find(|e| inner.to_lowercase().ends_with(e))
+        .map(|e| &inner[inner.len() - e.len()..])
+        .unwrap_or("");
+    let name = format!("{new}{ext}");
+    if trimmed.starts_with('"') {
+        format!("{lead}\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\""))
+    } else if trimmed.starts_with('\'') {
+        format!("{lead}'{}'", name.replace('\'', "''"))
+    } else {
+        format!("{lead}{}{comment}", scalar(&name))
+    }
+}
+
+/// A note's text with the concept `old` renamed to `new` in its properties
+/// (`上層概念`, `概念` and the targets of `關係`), and how many values
+/// changed; None when no property names `old`. Nothing else in the note
+/// changes, not even a mention of the name in its body.
+pub fn rename_concept_text(text: &str, old: &str, new: &str) -> Option<(String, usize)> {
+    let old = name_key(old);
+    if old.is_empty() || old == name_key(new) {
+        return None;
+    }
+    let body_start = text.strip_prefix('\u{feff}').map_or(0, |_| '\u{feff}'.len_utf8());
+    let lines: Vec<&str> = text[body_start..].split_inclusive('\n').collect();
+    if lines.first().is_none_or(|l| l.trim_end() != "---") {
+        return None;
+    }
+    let mut out = String::with_capacity(text.len());
+    out.push_str(&text[..body_start]);
+    out.push_str(lines[0]);
+    let mut changed = 0;
+    let mut in_relations = false;
+    let mut closed = false;
+    for line in &lines[1..] {
+        if closed {
+            out.push_str(line);
+            continue;
+        }
+        let content = line.trim_end_matches(['\n', '\r']);
+        let eol = &line[content.len()..];
+        if content.trim_end() == "---" {
+            closed = true;
+            out.push_str(line);
+            continue;
+        }
+        let trimmed = content.trim_start();
+        // A list item may sit at the key's own indentation in YAML.
+        let in_list = content.starts_with([' ', '\t']) || trimmed.starts_with("- ");
+        if !in_list && !content.trim().is_empty() {
+            in_relations = false;
+        }
+        // `key: value`, optionally after `- ` in a list item.
+        let item = if in_list { trimmed.strip_prefix("- ").unwrap_or(trimmed) } else { trimmed };
+        let replaced = item.find(':').and_then(|colon| {
+            let key = item[..colon].trim();
+            let value = &item[colon + 1..];
+            let wanted = if in_list {
+                in_relations
+            } else {
+                if key == RELATIONS_KEY && value.trim().is_empty() {
+                    in_relations = true;
+                }
+                NAME_KEYS.contains(&key)
+            };
+            (wanted && !value.trim().is_empty() && name_key(value) == old).then(|| {
+                let at = content.len() - item.len() + colon + 1;
+                format!("{}{}", &content[..at], renamed_value(value, new))
+            })
+        });
+        match replaced {
+            Some(line) => {
+                out.push_str(&line);
+                out.push_str(eol);
+                changed += 1;
+            }
+            None => out.push_str(line),
+        }
+    }
+    (closed && changed > 0).then_some((out, changed))
+}
+
 /// The first version of a topic's map.
 pub fn map_text(info: &TopicInfo) -> String {
     let mastery = info.mode == "精熟";
@@ -285,5 +406,29 @@ mod tests {
         for bad in ["", "a/b", "x:y", "end."] {
             assert_eq!(new_folder(dir.path(), bad).unwrap_err().kind, "invalid", "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_renamed_concept_is_renamed_in_properties_only() {
+        let text = "---\r\n成熟度: 種子\r\n上層概念: 閉包\r\n關係:\r\n  - 前置知識: 閉包\r\n  - 對比: \"Closure\"\r\n  - 相關: 作用域\r\n---\r\n\r\n閉包這個詞留著。\r\n";
+        let (out, n) = rename_concept_text(text, "閉包", "Closure 閉包").unwrap();
+        assert_eq!(n, 2);
+        assert_eq!(
+            out,
+            "---\r\n成熟度: 種子\r\n上層概念: Closure 閉包\r\n關係:\r\n  - 前置知識: Closure 閉包\r\n  - 對比: \"Closure\"\r\n  - 相關: 作用域\r\n---\r\n\r\n閉包這個詞留著。\r\n"
+        );
+        // Quotes, an extension, a comment and letter case are kept or ignored.
+        let text = "---\n上層概念: \"Scope\"\n概念: scope.md # 舊名\n關係:\n- 對比: 'SCOPE'\n---\n";
+        assert_eq!(
+            rename_concept_text(text, "scope", "範圍: 2").unwrap().0,
+            "---\n上層概念: \"範圍: 2\"\n概念: \"範圍: 2.md\" # 舊名\n關係:\n- 對比: '範圍: 2'\n---\n"
+        );
+        // Other properties and notes without properties are left alone.
+        assert_eq!(rename_concept_text("---\n主題: 閉包\n---\n", "閉包", "x"), None);
+        assert_eq!(rename_concept_text("上層概念: 閉包\n", "閉包", "x"), None);
+        assert_eq!(rename_concept_text("---\n上層概念: 閉包\n", "閉包", "x"), None);
+        assert_eq!(rename_concept_text("---\n上層概念: 閉包\n---\n", "閉包", "閉包"), None);
+        let after = "---\n關係:\n  - 對比: a\n上層概念: 閉包\n標籤:\n  - 前置知識: 閉包\n---\n";
+        assert_eq!(rename_concept_text(after, "閉包", "b").unwrap().0, "---\n關係:\n  - 對比: a\n上層概念: b\n標籤:\n  - 前置知識: 閉包\n---\n");
     }
 }
