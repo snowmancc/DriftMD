@@ -6,7 +6,8 @@
 import { emit } from "@tauri-apps/api/event";
 import { mockConvertFileSrc, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import type { AgentStatus, AppConfig, SessionInfo, TreeNode, Workspace } from "../lib/api";
-import { basename, isInside, pathKey, samePath } from "../lib/paths";
+import { linkTo } from "../lib/links";
+import { basename, isInside, movedPath, pathKey, resolveLocalImage, samePath } from "../lib/paths";
 
 interface MockFile {
   content: string;
@@ -76,6 +77,11 @@ let config: AppConfig = {
 let nextId = 1;
 let clock = 2000;
 const foldersToOffer = ["C:\\notes", "D:\\work", "E:\\missing"];
+/** When each file was last written, in real time (ms), for checks that compare with the clock. */
+const wallTimes = new Map<string, number>();
+
+/** Answers for the next folder pickers, in order, before the usual ones. */
+const nextPicks: string[] = [];
 
 class MockError {
   constructor(
@@ -178,6 +184,7 @@ function agentStatusOf(id: string): AgentStatus {
     missingFolders: ws.folders.filter((f) => f.startsWith("E:")),
     hasConversation: agentTalked.has(id) && setupOf(id).mode === "claude",
     agentProgram: mockAgent.missing ? null : "C:\\mock\\claude.exe",
+    learning: Boolean(ws.topic),
   };
 }
 
@@ -202,6 +209,53 @@ function dropSessions(workspaceId: string): void {
   }
 }
 
+/**
+ * A simple stand-in for the backend's link update after `from` was renamed
+ * to `to`: inline links whose target moved get the new relative address.
+ */
+function relinkMock(from: string, to: string): { updated: string[]; failed: string[] } {
+  const updated: string[] = [];
+  for (const [path, file] of files) {
+    const before = movedPath(path, to, from) ?? path;
+    let changed = false;
+    const relinkPart = (part: string) =>
+      part.replace(/\]\(([^)\s]+)\)/g, (whole, address: string) => {
+        if (/^[a-z][a-z0-9+.-]+:/i.test(address) || address.startsWith("#")) return whole;
+        const hash = address.indexOf("#");
+        const anchor = hash < 0 ? "" : address.slice(hash);
+        const target = resolveLocalImage(address, before);
+        const moved = target && movedPath(target, from, to);
+        if (!moved) return whole;
+        let next = linkTo(moved, path);
+        if (address.startsWith("./") && !next.startsWith("..")) next = `./${next}`;
+        if (decodeURIComponent(next + anchor) === decodeURIComponent(address)) return whole;
+        changed = true;
+        return `](${next}${anchor})`;
+      });
+    // Code spans are left alone.
+    const content = file.content
+      .split(/(`[^`\n]*`)/)
+      .map((part) => (part.startsWith("`") ? part : relinkPart(part)))
+      .join("");
+    if (changed) {
+      files.set(path, { content, mtime: ++clock });
+      updated.push(path);
+    }
+  }
+  for (const path of updated) void emit("file-changed", { path });
+  return { updated, failed: [] };
+}
+
+/** The id in a YouTube address, refusing what the backend refuses. */
+function mockVideoId(url: string): string {
+  if (/youtube\.com\/playlist/.test(url)) {
+    throw new MockError("invalid", "這是播放清單的網址。目前一次只支援一支影片，請貼上單一影片的網址。");
+  }
+  const match = /(?:[?&]v=|youtu\.be\/|\/shorts\/)([\w-]{11})/.exec(url);
+  if (!match) throw new MockError("invalid", "無法辨識這個網址。請貼上 YouTube 影片的網址，例如 https://www.youtube.com/watch?v=…");
+  return match[1];
+}
+
 const handlers: Record<string, (a: Args) => unknown> = {
   get_config: () => structuredClone(config),
   create_workspace: (a) => {
@@ -211,6 +265,65 @@ const handlers: Record<string, (a: Args) => unknown> = {
     config.workspaces.push({ id, name, folders: [], lastOpenedFile: null, openFiles: [], rightFiles: [], besideFile: null, activeSide: "", expanded: [] });
     config.activeWorkspaceId = id;
     return structuredClone(config);
+  },
+  create_topic: (a) => {
+    const name = String(a.name).trim();
+    if (!name) throw new MockError("invalid", "請輸入主題名稱");
+    if (!String(a.goal).trim()) throw new MockError("invalid", "請用一句話寫下學習目標");
+    const mode = String(a.mode);
+    if (mode !== "精熟" && mode !== "探索") throw new MockError("invalid", "學習模式只能是「精熟」或「探索」");
+    let dir: string;
+    if (a.parent) {
+      dir = `${String(a.parent)}\\${name}`;
+      const taken = [...files.keys()].some((f) => isInside(f, dir)) || [...emptyDirs].some((d) => isInside(d, dir));
+      if (taken) throw new MockError("invalid", `「${name}」已經存在。要沿用它，請改選「使用既有的資料夾」`);
+    } else if (a.folder) {
+      dir = String(a.folder);
+    } else throw new MockError("invalid", "請選擇主題資料夾的位置");
+    for (const sub of ["來源", "概念", "學習日誌", "藍圖"]) {
+      const path = `${dir}\\${sub}`;
+      if (![...files.keys()].some((f) => isInside(f, path))) emptyDirs.add(path);
+    }
+    const map = `${dir}\\主題地圖.md`;
+    if (!findKey(map)) {
+      const mastery = mode === "精熟";
+      const date = mastery && String(a.targetDate) ? String(a.targetDate) : "";
+      const scope = mastery ? String(a.scope).trim() : "";
+      const content = [
+        "---",
+        "類型: 學習主題",
+        `主題: ${name}`,
+        `學習目標: ${String(a.goal).trim()}`,
+        `模式: ${mode}`,
+        ...(date ? [`目標日期: ${date}`] : []),
+        `建立日期: ${String(a.created)}`,
+        "---",
+        "",
+        `# ${name}`,
+        "",
+        "## 學習目標",
+        "",
+        String(a.goal).trim(),
+        "",
+        "- 目前模式：寫在檔案開頭的「模式」（精熟／探索），可以隨時切換。",
+        ...(date ? [`- 目標日期：${date}`] : []),
+        ...(scope ? ["", "## 範圍", "", scope] : []),
+        "",
+        "## 概念索引",
+        "",
+        "這裡列出所有概念筆記的連結，依子主題分組（每個分組一個「###」小標題）。",
+        "",
+        "## 待解問題",
+        "",
+        "這裡列出還沒弄懂、還沒研究的問題（核取清單），解決後打勾並連到答案所在的筆記。",
+        "",
+      ].join("\n");
+      files.set(map, { content, mtime: ++clock });
+    }
+    const id = `ws-${nextId++}`;
+    config.workspaces.push({ id, name, folders: [dir], lastOpenedFile: null, openFiles: [], rightFiles: [], besideFile: null, activeSide: "", expanded: [], topic: dir });
+    config.activeWorkspaceId = id;
+    return { config: structuredClone(config), map };
   },
   rename_workspace: (a) => {
     workspace(String(a.id)).name = String(a.name).trim();
@@ -291,6 +404,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
     }
     const mtime = ++clock;
     files.set(key, { content: String(a.content), mtime });
+    wallTimes.set(key, Date.now());
     return { mtime };
   },
   create_file: (a) => {
@@ -325,13 +439,100 @@ const handlers: Record<string, (a: Args) => unknown> = {
     const ext = /\.(md|markdown)$/i.exec(key)?.[0] ?? ".md";
     const target =
       key.slice(0, key.length - basename(key).length) + (/\.(md|markdown)$/i.test(name) ? name : name + ext);
-    if (target === key) return key;
+    if (target === key) return { path: key, updated: [], failed: [] };
     const taken = findKey(target);
     if (taken && taken !== key) throw new MockError("invalid", `「${basename(target)}」已經存在`);
     const file = files.get(key)!;
     files.delete(key);
     files.set(target, file);
-    return target;
+    return { path: target, ...relinkMock(key, target) };
+  },
+  rename_folder: (a) => {
+    const path = String(a.path);
+    const name = String(a.name).trim();
+    if (!name) throw new MockError("invalid", "請輸入檔名");
+    if (/[\\/:*?"<>|]/.test(name)) throw new MockError("invalid", '檔名不可包含 \\ / : * ? " < > |');
+    if (config.workspaces.some((w) => w.folders.some((f) => samePath(f, path)))) {
+      throw new MockError("forbidden", "加入 workspace 的資料夾本身不能在這裡改名或刪除");
+    }
+    const target = path.slice(0, path.length - basename(path).length) + name;
+    if (target === path) return { path, updated: [], failed: [] };
+    const caseOnly = target.toLowerCase() === path.toLowerCase();
+    const taken =
+      findKey(target) !== undefined ||
+      [...emptyDirs].some((d) => samePath(d, target)) ||
+      [...files.keys()].some((f) => isInside(f, target));
+    if (taken && !caseOnly) throw new MockError("invalid", `「${name}」已經存在`);
+    for (const key of [...files.keys()]) {
+      const moved = movedPath(key, path, target);
+      if (moved) {
+        const file = files.get(key)!;
+        files.delete(key);
+        files.set(moved, file);
+      }
+    }
+    for (const dir of [...emptyDirs]) {
+      const moved = movedPath(dir, path, target);
+      if (moved) {
+        emptyDirs.delete(dir);
+        emptyDirs.add(moved);
+      }
+    }
+    return { path: target, ...relinkMock(path, target) };
+  },
+  topic_changes: (a) => {
+    const folder = String(a.folder);
+    const journal = `${folder}\\學習日誌`;
+    let latestNote = 0;
+    let latestJournal = 0;
+    for (const path of files.keys()) {
+      if (!isInside(path, folder)) continue;
+      const time = wallTimes.get(path) ?? 1;
+      if (isInside(path, journal)) latestJournal = Math.max(latestJournal, time);
+      else latestNote = Math.max(latestNote, time);
+    }
+    return { latestNote, latestJournal };
+  },
+  youtube_existing: (a) => {
+    const id = mockVideoId(String(a.url));
+    const ws = workspace(String(a.workspaceId));
+    const existing = [...files.entries()]
+      .filter(([path, f]) => ws.folders.some((root) => isInside(path, root)) && /^---[\s\S]*?\n出處: .*/.test(f.content) && f.content.split("\n---")[0].includes(id))
+      .map(([path]) => path);
+    return { id, existing };
+  },
+  youtube_prepare: (a) => {
+    const id = mockVideoId(String(a.url));
+    if (id === "offline0000") throw new MockError("io", "無法連線到 YouTube：找不到伺服器，請確認網路連線");
+    const base = { id, url: `https://www.youtube.com/watch?v=${id}`, tracks: [] as unknown[] };
+    if (id === "nocaption00") {
+      return { video: { ...base, title: "沒有字幕的影片", channel: "某頻道", lengthSeconds: 300, problem: "這支影片沒有任何字幕（包括自動字幕）", track: null }, note: null };
+    }
+    const track = { language: "en", name: "English", auto: false };
+    const title = "Caching: How it Works?";
+    let note = `${String(a.dir)}\\Caching How it Works.md`;
+    for (let n = 2; findKey(note); n++) note = `${String(a.dir)}\\Caching How it Works (${n}).md`;
+    const stamp = (s: number) => `[${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}](https://www.youtube.com/watch?v=${id}&t=${s}s)`;
+    const content = [
+      "---", "類型: 影片", `出處: https://www.youtube.com/watch?v=${id}`, `標題: ${title}`, "頻道: Tech Talks", "長度: 40:00",
+      "字幕語言: en", "字幕種類: 上傳", `取得日期: ${String(a.today)}`, "---", "", `# ${title}`, "",
+      `Tech Talks・40:00・[在 YouTube 觀看](https://www.youtube.com/watch?v=${id})`, "",
+      "## 摘要", "", "（agent 整理中…）", "", "## 重點", "", "（agent 整理中…）", "", "## 影片提到的資源", "", "（agent 整理中…）", "",
+      "## 逐字稿", "", "以下是影片的字幕原文（English，上傳者提供），未經改寫或翻譯。", "",
+      `${stamp(0)} Welcome to this talk about caching.`, "", `${stamp(1122)} A cache keeps data close to where it is used.`, "",
+    ].join("\n");
+    files.set(note, { content, mtime: ++clock });
+    wallTimes.set(note, Date.now());
+    return { video: { ...base, title, channel: "Tech Talks", lengthSeconds: 2400, problem: null, track }, note };
+  },
+  delete_folder: (a) => {
+    const path = String(a.path);
+    if (config.workspaces.some((w) => w.folders.some((f) => samePath(f, path)))) {
+      throw new MockError("forbidden", "加入 workspace 的資料夾本身不能在這裡改名或刪除");
+    }
+    for (const key of [...files.keys()]) if (isInside(key, path)) files.delete(key);
+    for (const dir of [...emptyDirs]) if (isInside(dir, path)) emptyDirs.delete(dir);
+    return null;
   },
   delete_file: (a) => {
     const key = findKey(String(a.path));
@@ -471,6 +672,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
   },
   session_list: () => [...sessions.values()].map((s) => ({ ...s.info })),
   "plugin:dialog|open": () => {
+    if (nextPicks.length > 0) return [nextPicks.shift()];
     const ws = config.workspaces.find((w) => w.id === config.activeWorkspaceId);
     const next = foldersToOffer.find((f) => !ws?.folders.includes(f));
     return next ? [next] : null;
@@ -510,10 +712,12 @@ export function installMockBackend(): void {
       revealed,
       agentEnv,
       agentSetup,
+      nextPicks,
       externalEdit(path: string, content: string) {
         const key = findKey(path) ?? path;
         const created = !files.has(key);
         files.set(key, { content, mtime: ++clock });
+        wallTimes.set(key, Date.now());
         if (created) void emit("tree-changed");
         void emit("file-changed", { path: key });
       },

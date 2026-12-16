@@ -17,6 +17,23 @@ export interface Workspace {
   /** "right" when the right group had the focus. */
   activeSide: string;
   expanded: string[];
+  /** For a learning topic: its topic folder. Null for an ordinary workspace. */
+  topic?: string | null;
+}
+
+/** What is asked when a learning topic is created. */
+export interface NewTopic {
+  name: string;
+  /** Make a new folder named after the topic in here… */
+  parent: string | null;
+  /** …or use this existing folder. */
+  folder: string | null;
+  goal: string;
+  mode: string;
+  targetDate: string;
+  scope: string;
+  /** Today, YYYY-MM-DD. */
+  created: string;
 }
 
 export interface AppConfig {
@@ -59,6 +76,8 @@ export interface AgentStatus {
   agentProgram: string | null;
   /** An earlier conversation of this workspace's agent can be continued. */
   hasConversation: boolean;
+  /** A learning topic: the agent follows the learning loop and may search and read the web without asking. */
+  learning?: boolean;
 }
 
 export type SessionKind = "agent" | "shell" | "custom";
@@ -86,6 +105,34 @@ export interface FileData {
   mtime: number;
 }
 
+/** Where a renamed document or folder is now, and whose links to it were updated. */
+export interface Renamed {
+  path: string;
+  /** Documents whose links were updated. */
+  updated: string[];
+  /** Documents whose links needed updating but could not be written. */
+  failed: string[];
+}
+
+export interface VideoTrack {
+  language: string;
+  name: string;
+  /** Made by YouTube's speech recognition. */
+  auto: boolean;
+}
+
+export interface Video {
+  id: string;
+  url: string;
+  title: string;
+  channel: string;
+  lengthSeconds: number;
+  /** Why it cannot be used; null when it can. */
+  problem: string | null;
+  track: VideoTrack | null;
+  tracks: VideoTrack[];
+}
+
 export type ErrorKind = "not_found" | "invalid" | "forbidden" | "conflict" | "io";
 
 export interface AppError {
@@ -106,6 +153,8 @@ export function errorMessage(e: unknown): string {
 export const api = {
   getConfig: () => invoke<AppConfig>("get_config"),
   createWorkspace: (name: string) => invoke<AppConfig>("create_workspace", { name }),
+  /** Creates a learning topic workspace; returns the config and the topic's map. */
+  createTopic: (topic: NewTopic) => invoke<{ config: AppConfig; map: string }>("create_topic", { ...topic }),
   renameWorkspace: (id: string, name: string) =>
     invoke<AppConfig>("rename_workspace", { id, name }),
   deleteWorkspace: (id: string) => invoke<AppConfig>("delete_workspace", { id }),
@@ -143,8 +192,21 @@ export const api = {
   /** Creates an empty document in a workspace folder and returns its path. */
   createFile: (dir: string, name: string) => invoke<string>("create_file", { dir, name }),
   createFolder: (dir: string, name: string) => invoke<string>("create_folder", { dir, name }),
-  /** Renames a document within its folder and returns its new path. */
-  renameFile: (path: string, name: string) => invoke<string>("rename_file", { path, name }),
+  /** Renames a document within its folder, then updates the links to it. */
+  renameFile: (path: string, name: string) => invoke<Renamed>("rename_file", { path, name }),
+  /** Renames a folder inside a workspace folder, then updates the links into it. */
+  renameFolder: (path: string, name: string) => invoke<Renamed>("rename_folder", { path, name }),
+  /** When a topic folder's notes and its journal last changed (ms; 0 when none). */
+  topicChanges: (folder: string) =>
+    invoke<{ latestNote: number; latestJournal: number }>("topic_changes", { folder }),
+  /** The video's id, and notes of the workspace already made from it. Refuses playlists. */
+  youtubeExisting: (workspaceId: string, url: string) =>
+    invoke<{ id: string; existing: string[] }>("youtube_existing", { workspaceId, url }),
+  /** Reads the video from YouTube; when usable, writes its note in `dir`. */
+  youtubePrepare: (url: string, dir: string, today: string) =>
+    invoke<{ video: Video; note: string | null }>("youtube_prepare", { url, dir, today }),
+  /** Moves a folder inside a workspace folder, with all it holds, to the recycle bin. */
+  deleteFolder: (path: string) => invoke<void>("delete_folder", { path }),
   /** Moves a document to the recycle bin. */
   deleteFile: (path: string) => invoke<void>("delete_file", { path }),
   /** Opens an http(s) address in the system's browser. */

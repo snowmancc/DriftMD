@@ -6,6 +6,8 @@ import { focusTerminal, mountTerminal } from "../lib/terminals";
 import { clampSize, DEFAULT_SIZE } from "../lib/terminalSize";
 import { activeWorkspace, useStore } from "../state/store";
 import { useTerminal } from "../state/terminal";
+import { LearningBar, remindToIntegrate } from "./Learning";
+import { defaultVideoFolder, useVideoDialog } from "./VideoDialog";
 
 
 function TerminalView({ workspaceId }: { workspaceId: string }) {
@@ -177,8 +179,22 @@ function AgentSetup({
         <ul className="limits">
           <li>不能存取上列以外的任何位置。</li>
           <li>不能執行系統指令，也不能修改自己的說明與權限設定。</li>
-          <li>查詢網路資料、修改文件前，Claude Code 會先問你。</li>
+          {status.learning ? (
+            <li>
+              <strong>這是學習主題：agent 會自行搜尋與讀取網頁，不逐次詢問。</strong>
+              蒐集到的資料會寫成註明出處的來源筆記，讓你審閱。
+            </li>
+          ) : (
+            <li>查詢網路資料依 Claude Code 自己的規則：常見的文件網站直接讀取，其他網站與搜尋第一次會問你。</li>
+          )}
+          <li>修改文件前，Claude Code 會先問你{status.learning ? "（探索模式下，你核准研究計畫後新增筆記不再逐份詢問）" : ""}。</li>
         </ul>
+      )}
+      {status.learning && (
+        <p className="muted">
+          agent 會依學習迴圈工作：先讀主題地圖與學習日誌，再依目前的模式（精熟／探索）帶你走一輪。
+          {generic && "通用 agent 是否照做，取決於它是否讀取並遵守 AGENTS.md。"}
+        </p>
       )}
       {!generic && picking && (
         <p className="muted">第一次啟動時，Claude Code 可能會詢問是否信任這個目錄，那是它自己的一次性確認。</p>
@@ -407,6 +423,11 @@ export function TerminalDock() {
         <span className="terminal-title" title={session?.cwd ?? status?.dir}>
           {session ? sessionLabel(session) : "Agent"} · {ws.name}
         </span>
+        {session?.kind === "agent" && status?.learning && (
+          <span className="badge web" title="學習主題的 agent 可以直接搜尋與讀取網頁，不逐次詢問">
+            會自行查網路
+          </span>
+        )}
         {session && (
           <span
             className={session.restricted ? "badge restricted" : "badge open"}
@@ -446,6 +467,17 @@ export function TerminalDock() {
               <button role="menuitem" onClick={() => void startAgent(false)}>
                 {canContinue ? "新對話" : "啟動 agent"}
               </button>
+              <button
+                role="menuitem"
+                title="會連到 YouTube 取得影片資訊與字幕"
+                onClick={() => {
+                  setMenuOpen(false);
+                  const dir = defaultVideoFolder();
+                  if (dir) useVideoDialog.getState().open(dir);
+                }}
+              >
+                影片轉筆記…
+              </button>
               <button role="menuitem" onClick={() => void startShell()}>
                 一般命令列
               </button>
@@ -467,13 +499,16 @@ export function TerminalDock() {
         </div>
         <button
           className="ghost"
-          onClick={() => setTerminal(false)}
+          onClick={async () => {
+            if (await remindToIntegrate()) setTerminal(false);
+          }}
           title="縮小 (Ctrl+`)"
           aria-label="縮小終端機小視窗"
         >
           ▁
         </button>
       </header>
+      <LearningBar />
       {session && (
         <div className="terminal-cwd" title={session.cwd}>
           {session.cwd}

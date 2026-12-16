@@ -3,12 +3,14 @@ import {
   api,
   errorMessage,
   type AppConfig,
+  type NewTopic,
+  type Renamed,
   type TerminalSize,
   type TreeNode,
   type Workspace,
 } from "../lib/api";
 import { classifyLink, isMarkdownPath } from "../lib/links";
-import { basename, findFile, isInside, samePath } from "../lib/paths";
+import { basename, findFile, isInside, movedPath, samePath } from "../lib/paths";
 import type { WidthSetting } from "../lib/contentWidth";
 import {
   activeTab,
@@ -26,6 +28,7 @@ import {
   openIn,
   openPaths,
   otherSide,
+  renameFolder as renameLayoutFolder,
   renamePath,
   selectTab as selectLayoutTab,
   tabsOf,
@@ -34,6 +37,7 @@ import {
   type Tab,
 } from "../lib/split";
 import type { ThemeSetting } from "../lib/theme";
+import { isView, OVERVIEW } from "../lib/views";
 
 export type SaveStatus = "saved" | "dirty" | "saving" | "error";
 
@@ -80,6 +84,11 @@ interface State {
   /** A heading waiting to be scrolled to once its document is shown. */
   pendingAnchor: { path: string; anchor: string } | null;
   clearAnchor(): void;
+  /** Text waiting to be found and scrolled to once its document is shown. */
+  pendingText: { path: string; text: string } | null;
+  /** Open a document and scroll to the first block that contains `text`. */
+  openAt(path: string, text: string): void;
+  clearText(): void;
   /** Open a file handed over by the system (file association, command line). */
   openExternal(path: string): Promise<void>;
   /** Show a tab (by id) and give its group the focus. */
@@ -102,7 +111,7 @@ interface State {
   cancelCreate(): void;
   /** Create a document in `dir` and open it. False if it could not be created. */
   createFile(dir: string, name: string): Promise<boolean>;
-  /** Document being renamed in the tree, if any. */
+  /** Document or folder being renamed in the tree, if any. */
   renaming: string | null;
   startRename(path: string): void;
   cancelRename(): void;
@@ -110,8 +119,17 @@ interface State {
   renameFile(path: string, name: string): Promise<boolean>;
   /** Move a document to the recycle bin and close its tab. */
   deleteFile(path: string): Promise<void>;
+  /**
+   * Rename a folder inside a workspace folder. Tabs of its documents follow
+   * it, and links to them are updated. False if it could not be renamed.
+   */
+  renameFolder(path: string, name: string): Promise<boolean>;
+  /** Save and close the folder's documents, then move it to the recycle bin. */
+  deleteFolder(path: string): Promise<void>;
   switchWorkspace(id: string): Promise<void>;
   createWorkspace(name: string): Promise<boolean>;
+  /** Create a learning topic and open its map. False if it could not be created. */
+  createTopic(topic: NewTopic): Promise<boolean>;
   renameWorkspace(id: string, name: string): Promise<boolean>;
   deleteWorkspace(id: string): Promise<void>;
   addFolder(path: string): Promise<void>;
@@ -190,7 +208,8 @@ export const useStore = create<State>((set, get) => {
     const { config, expanded, layout } = get();
     const ws = activeWorkspace(config);
     if (!ws) return;
-    const inWorkspace = (p: string) => ws.folders.some((f) => isInside(p, f));
+    // Views of a learning topic are remembered with it like documents.
+    const inWorkspace = (p: string) => isView(p) || ws.folders.some((f) => isInside(p, f));
     // Files opened from outside the workspace are not remembered with it.
     const pathsOf = (side: Side) => tabsOf(layout, side).map((t) => t.path).filter(inWorkspace);
     const shownIn = (side: Side, files: string[]): string | null => {
@@ -266,6 +285,30 @@ export const useStore = create<State>((set, get) => {
     await Promise.allSettled(ids.map((id) => flushers.get(id)?.flush()));
   };
 
+  /**
+   * Save every open document and wait until each says it is saved, so that
+   * updating links on disk meets no unsaved edits. Throws if one cannot be.
+   */
+  const saveAllFirst = async () => {
+    await flushDocs();
+    // The editors report their status a moment after the save returns.
+    const settled = () => Object.values(get().docStatus).every((s) => s === "saved");
+    for (let waited = 0; !settled() && waited < 1500; waited += 50) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    if (!settled()) throw new Error("有文件還有未能儲存的變更，請先處理後再重新命名。");
+  };
+
+  /** Say how many documents had their links updated by a rename. */
+  const reportLinks = (result: Renamed) => {
+    if (result.failed.length > 0) {
+      const names = result.failed.map((p) => basename(p)).join("、");
+      set({ error: `有 ${result.failed.length} 份文件的連結無法更新：${names}` });
+    } else if (result.updated.length > 0) {
+      set({ error: `已更新 ${result.updated.length} 份文件中的連結。` });
+    }
+  };
+
   const fail = (e: unknown) => set({ error: errorMessage(e) });
 
   /** The one place the tab layout changes, so what is derived from it follows. */
@@ -298,7 +341,7 @@ export const useStore = create<State>((set, get) => {
     // Only files that still exist come back; use the tree's spelling of each path.
     const tree = get().tree;
     const spelled = (path: string | null | undefined) =>
-      path ? (findFile(tree, path)?.node.path ?? null) : null;
+      path ? (isView(path) ? (ws.topic ? path : null) : (findFile(tree, path)?.node.path ?? null)) : null;
     const group = (paths: string[], shown: string | null) => {
       const tabs: Tab[] = [];
       for (const path of [...paths, ...(shown ? [shown] : [])]) {
@@ -455,6 +498,17 @@ export const useStore = create<State>((set, get) => {
 
     clearAnchor() {
       set({ pendingAnchor: null });
+    },
+
+    pendingText: null,
+
+    openAt(path, text) {
+      showTab(path);
+      set({ pendingText: { path, text } });
+    },
+
+    clearText() {
+      set({ pendingText: null });
     },
 
     async openLink(from, href) {
@@ -620,38 +674,68 @@ export const useStore = create<State>((set, get) => {
       const id = get().config.activeWorkspaceId;
       const tab = get().tabs.find((t) => samePath(t, path));
       try {
-        if (tab) {
-          // Everything typed so far goes into the file before it moves.
-          await flushDocs([tab]);
-          // The editor reports its status a moment after the save returns.
-          const settled = () =>
-            idsOf([tab]).every((id) => {
-              const s = get().docStatus[id];
-              return s === undefined || s === "saved";
-            });
-          for (let waited = 0; !settled() && waited < 1500; waited += 50) {
-            await new Promise((resolve) => setTimeout(resolve, 50));
-          }
-          if (!settled()) {
-            throw new Error("這份文件還有未能儲存的變更，請先處理後再重新命名。");
-          }
-        }
-        const renamed = await api.renameFile(path, name);
+        // Everything typed so far goes into the files before links in them
+        // are updated and the document moves.
+        await saveAllFirst();
+        const result = await api.renameFile(path, name);
         if (get().config.activeWorkspaceId !== id) return true;
-        if (tab && renamed !== tab) {
+        if (tab && result.path !== tab) {
+          // The tab's editor follows the document, keeping its undo history.
           gone.add(tab);
-          const status = { ...get().docStatus };
-          for (const id of idsOf([tab])) delete status[id];
-          setLayout(renamePath(get().layout, tab, renamed), { docStatus: status });
+          setLayout(renamePath(get().layout, tab, result.path));
           persistUi();
         }
         set({ renaming: null });
+        reportLinks(result);
         await get().reloadTree();
         return true;
       } catch (e) {
         fail(e);
         return false;
       }
+    },
+
+    async renameFolder(path, name) {
+      const id = get().config.activeWorkspaceId;
+      try {
+        await saveAllFirst();
+        const result = await api.renameFolder(path, name);
+        if (get().config.activeWorkspaceId !== id) return true;
+        if (!samePath(result.path, path)) {
+          for (const tab of get().tabs) if (isInside(tab, path)) gone.add(tab);
+          const expanded = new Set([...get().expanded].map((p) => movedPath(p, path, result.path) ?? p));
+          setLayout(renameLayoutFolder(get().layout, path, result.path), { expanded });
+          persistUi();
+        }
+        set({ renaming: null });
+        reportLinks(result);
+        await get().reloadTree();
+        return true;
+      } catch (e) {
+        fail(e);
+        return false;
+      }
+    },
+
+    async deleteFolder(path) {
+      const id = get().config.activeWorkspaceId;
+      const inside = get().tabs.filter((t) => isInside(t, path));
+      // What was typed is saved first, so it is in the recycle bin too.
+      await flushDocs(inside);
+      for (const tab of inside) gone.add(tab);
+      try {
+        await api.deleteFolder(path);
+      } catch (e) {
+        for (const tab of inside) gone.delete(tab);
+        fail(e);
+        return;
+      }
+      if (get().config.activeWorkspaceId !== id) return;
+      dropTabs(idsOf(inside));
+      const expanded = new Set([...get().expanded].filter((p) => !isInside(p, path)));
+      set({ expanded });
+      persistUi();
+      await get().reloadTree();
     },
 
     async deleteFile(path) {
@@ -692,6 +776,26 @@ export const useStore = create<State>((set, get) => {
       await settle();
       try {
         await showWorkspace(await api.createWorkspace(name), false);
+        return true;
+      } catch (e) {
+        fail(e);
+        return false;
+      }
+    },
+
+    async createTopic(topic) {
+      await settle();
+      try {
+        const { config, map } = await api.createTopic(topic);
+        await showWorkspace(config, false);
+        const folder = activeWorkspace(config)?.topic;
+        if (folder) {
+          set({ expanded: new Set([...get().expanded, folder]) });
+          persistUi();
+        }
+        // The overview is among the first tabs; the map is the one shown.
+        showTab(OVERVIEW);
+        showTab(findFile(get().tree, map)?.node.path ?? map);
         return true;
       } catch (e) {
         fail(e);

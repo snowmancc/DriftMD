@@ -143,21 +143,63 @@ fn split_folders(ws: &Workspace) -> (Vec<String>, Vec<String>) {
         .partition(|f| Path::new(f).is_dir())
 }
 
-/// The permission settings handed to the agent on its command line.
-pub fn settings_json(folders: &[String]) -> String {
+/// The permission settings handed to the agent on its command line. In a
+/// learning topic, `web` lets the agent search and read web pages without
+/// asking each time.
+pub fn settings_json(folders: &[String], web: bool) -> String {
     let dirs: Vec<String> = folders.iter().map(|f| f.replace('\\', "/")).collect();
-    let value = serde_json::json!({
-        "permissions": {
-            "additionalDirectories": dirs,
-            "blockReadsOutsideWorkingDirectories": true,
-            "blockWritesOutsideWorkingDirectories": true,
-            "disableBypassPermissionsMode": "disable",
-            // No shell: it is the one tool the two block settings do not
-            // confine. `Edit(/**)` makes the environment itself read-only.
-            "deny": ["Bash", "PowerShell", "Edit(/**)"]
-        }
+    let mut permissions = serde_json::json!({
+        "additionalDirectories": dirs,
+        "blockReadsOutsideWorkingDirectories": true,
+        "blockWritesOutsideWorkingDirectories": true,
+        "disableBypassPermissionsMode": "disable",
+        // No shell: it is the one tool the two block settings do not
+        // confine. `Edit(/**)` makes the environment itself read-only.
+        "deny": ["Bash", "PowerShell", "Edit(/**)"]
     });
-    serde_json::to_string_pretty(&value).unwrap_or_default()
+    if web {
+        permissions["allow"] = serde_json::json!(["WebSearch", "WebFetch"]);
+    }
+    serde_json::to_string_pretty(&serde_json::json!({ "permissions": permissions })).unwrap_or_default()
+}
+
+/// How a learning topic is worked on: the learning loop, the topic folder's
+/// layout and the properties of its notes.
+const LEARNING_TEMPLATE: &str = include_str!("learning_loop.md");
+
+/// The learning loop part of the instructions, for the topic folder `topic`.
+pub fn learning_section(topic: &str, generic: bool) -> String {
+    let web = if generic {
+        "這一節放寬前面「查詢網路資料時」的規則：學習主題允許你直接搜尋與讀取網頁，不必逐次詢問使用者，兩種模式都一樣（你的程式若有自己的核准設定，照它的規則）。蒐集的成果靠來源筆記的出處讓使用者審閱。"
+    } else {
+        "這一節放寬前面「查詢網路資料時」的規則：學習主題中，DriftMD 已放行搜尋（WebSearch）與讀取網頁（WebFetch），你可以直接查，不必逐次詢問使用者，兩種模式都一樣。蒐集的成果靠來源筆記的出處讓使用者審閱。"
+    };
+    LEARNING_TEMPLATE
+        .replace("{{topic}}", topic)
+        .replace("{{web}}", &format!("{web}\n\n"))
+        .trim_end()
+        .to_string()
+}
+
+/// The managed section with the learning loop added before the part about
+/// editing alongside the user.
+fn with_learning(managed: String, learning: Option<&str>) -> String {
+    let Some(learning) = learning else {
+        return managed;
+    };
+    const BEFORE: &str = "## 和使用者同時編輯";
+    match managed.find(BEFORE) {
+        Some(at) => format!("{}{}\n\n{}", &managed[..at], learning, &managed[at..]),
+        None => format!("{managed}\n\n{learning}"),
+    }
+}
+
+/// The topic folder of a learning topic, if it is one of the workspace's
+/// folders that exist.
+fn topic_of(ws: &Workspace, folders: &[String]) -> Option<String> {
+    let topic = ws.topic.as_ref()?;
+    let key = |p: &str| p.trim_end_matches(['/', '\\']).to_lowercase();
+    folders.iter().find(|f| key(f) == key(topic)).cloned()
 }
 
 /// The part of `CLAUDE.md` that DriftMD maintains.
@@ -226,20 +268,23 @@ fn remove_file(path: &Path) -> AppResult<()> {
 pub fn sync(dir: &Path, ws: &Workspace, setup: &Setup) -> AppResult<()> {
     std::fs::create_dir_all(dir).map_err(AppError::io)?;
     let (folders, _) = split_folders(ws);
+    let topic = topic_of(ws, &folders);
     let claude = dir.join(INSTRUCTIONS_FILE);
     let generic = dir.join(GENERIC_FILE);
     if setup.mode == Mode::Claude || claude.is_file() {
-        write_instructions(&claude, &managed_section(&ws.name, &folders))?;
+        let learning = topic.as_deref().map(|t| learning_section(t, false));
+        write_instructions(&claude, &with_learning(managed_section(&ws.name, &folders), learning.as_deref()))?;
     }
     if setup.mode == Mode::Generic || generic.is_file() {
-        write_instructions(&generic, &generic_section(&ws.name, &folders))?;
+        let learning = topic.as_deref().map(|t| learning_section(t, true));
+        write_instructions(&generic, &with_learning(generic_section(&ws.name, &folders), learning.as_deref()))?;
     }
     // Whatever is written below replaces a setup file under its old name.
     remove_file(&dir.join(LEGACY_SETUP_FILE))?;
     match setup.mode {
         Mode::Claude => {
             remove_file(&dir.join(SETUP_FILE))?;
-            atomic_write(&dir.join(SETTINGS_FILE), settings_json(&folders).as_bytes())
+            atomic_write(&dir.join(SETTINGS_FILE), settings_json(&folders, topic.is_some()).as_bytes())
         }
         Mode::Generic => {
             // Without this file nothing can start Claude Code with limits
@@ -284,6 +329,7 @@ pub fn status(dir: &Path, ws: &Workspace) -> AgentStatus {
         agent_program: find_agent().map(|a| a.program),
         // Only Claude Code's conversations are known to DriftMD.
         has_conversation: claude && has_conversation(&history_root(), dir),
+        learning: topic_of(ws, &split_folders(ws).0).is_some(),
     }
 }
 
@@ -669,7 +715,7 @@ mod tests {
     #[test]
     fn settings_confine_the_agent_and_remove_the_shell() {
         let v: serde_json::Value =
-            serde_json::from_str(&settings_json(&["C:\\docs\\a".into()])).unwrap();
+            serde_json::from_str(&settings_json(&["C:\\docs\\a".into()], false)).unwrap();
         let p = &v["permissions"];
         assert_eq!(p["additionalDirectories"][0], "C:/docs/a");
         assert_eq!(p["blockReadsOutsideWorkingDirectories"], true);
@@ -767,6 +813,48 @@ mod tests {
 
         remove(&dir).unwrap();
         assert!(!is_enabled(&dir));
+    }
+
+    #[test]
+    fn a_learning_topic_gets_the_learning_loop_and_the_web() {
+        let tmp = tempfile::tempdir().unwrap();
+        let topic = tmp.path().join("系統設計");
+        let other = tmp.path().join("參考");
+        std::fs::create_dir_all(&topic).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let dir = tmp.path().join("cfg").join("agents").join("id");
+        let mut learning = ws("系統設計", &[&topic, &other]);
+        learning.topic = Some(topic.to_string_lossy().to_string());
+
+        sync(&dir, &learning, &Setup::claude()).unwrap();
+        let text = std::fs::read_to_string(dir.join(INSTRUCTIONS_FILE)).unwrap();
+        let loop_at = text.find("## 學習迴圈").expect("learning loop");
+        assert!(loop_at < text.find("## 和使用者同時編輯").unwrap());
+        assert!(loop_at > text.find("## 必須遵守的限制").unwrap());
+        assert!(text.contains(&format!("主題資料夾是 `{}`", topic.to_string_lossy())));
+        for needle in ["成熟度: 種子", "上層概念", "前置知識", "研究計畫", "一次一題", "不要把 YouTube 影片當作蒐集的來源", "```blueprint", "WebSearch"] {
+            assert!(text.contains(needle), "{needle}");
+        }
+        assert!(!text.contains("{{"));
+        let settings: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join(SETTINGS_FILE)).unwrap()).unwrap();
+        assert_eq!(settings["permissions"]["allow"], serde_json::json!(["WebSearch", "WebFetch"]));
+        assert_eq!(settings["permissions"]["deny"], serde_json::json!(["Bash", "PowerShell", "Edit(/**)"]));
+        assert!(status(&dir, &learning).learning);
+
+        let generic = Setup { mode: Mode::Generic, command: String::new() };
+        sync(&dir, &learning, &generic).unwrap();
+        let agents = std::fs::read_to_string(dir.join(GENERIC_FILE)).unwrap();
+        assert!(agents.contains("## 學習迴圈") && agents.contains("你的程式若有自己的核准設定"));
+
+        // An ordinary workspace has neither.
+        let plain = ws("一般", &[&other]);
+        sync(&dir, &plain, &Setup::claude()).unwrap();
+        let text = std::fs::read_to_string(dir.join(INSTRUCTIONS_FILE)).unwrap();
+        assert!(!text.contains("## 學習迴圈"));
+        let settings = std::fs::read_to_string(dir.join(SETTINGS_FILE)).unwrap();
+        assert!(!settings.contains("WebSearch"));
+        assert!(!status(&dir, &plain).learning);
     }
 
     #[test]

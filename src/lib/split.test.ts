@@ -13,6 +13,7 @@ import {
   openBeside,
   openIn,
   openPaths,
+  renameFolder,
   renamePath,
   selectTab,
   type Layout,
@@ -151,6 +152,12 @@ describe("tab groups", () => {
 
   it("follows a rename in both groups", () => {
     expect(names(renamePath(split(), "c", "z"))).toBe("abz|zd");
+  });
+
+  it("follows a renamed folder in both groups", () => {
+    let layout = open(EMPTY_LAYOUT, "C:\\n\\old\\a.md", "C:\\n\\older.md", "C:\\n\\OLD\\sub\\b.md");
+    layout = renameFolder(layout, "C:\\n\\old", "C:\\n\\new");
+    expect(layout.left.map((t) => t.path)).toEqual(["C:\\n\\new\\a.md", "C:\\n\\older.md", "C:\\n\\new\\sub\\b.md"]);
   });
 
   it("keeps the divider within bounds, defaulting to the middle", () => {

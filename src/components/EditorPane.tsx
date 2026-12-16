@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as R
 import { listen } from "@tauri-apps/api/event";
 import { api, errorMessage, isAppError } from "../lib/api";
 import { createAutosaver } from "../lib/autosave";
-import { joinDocument, splitDocument, type DocumentParts } from "../lib/document";
+import { frontInner, joinDocument, splitDocument, withFrontInner, type DocumentParts } from "../lib/document";
 import { findHeading } from "../lib/links";
 import { isMirrored, joinMirror, mirrorPeer, mirrorSteps, setMirrored } from "../lib/mirror";
 import { samePath } from "../lib/paths";
@@ -17,8 +17,22 @@ import {
   type SaveStatus,
 } from "../state/store";
 import { useTerminal } from "../state/terminal";
+import { useTopic } from "../state/topic";
+import { isBlueprint } from "../lib/blueprint";
+import { noteKind } from "../lib/learning";
+import { BlueprintView } from "./BlueprintView";
+import { takeOpenAsText } from "../lib/blueprintFiles";
 import { EditorMenu, type EditorMenuState } from "./EditorMenu";
 import { MarkdownEditor, type MarkdownEditorHandle } from "./MarkdownEditor";
+
+/** Briefly mark a found place in a document. */
+function flashHighlight(range: Range): void {
+  const highlights = (globalThis as { CSS?: { highlights?: Map<string, unknown> } }).CSS?.highlights;
+  const Highlight = (globalThis as { Highlight?: new (range: Range) => unknown }).Highlight;
+  if (!highlights || !Highlight) return;
+  highlights.set("driftmd-found", new Highlight(range));
+  setTimeout(() => highlights.delete("driftmd-found"), 2500);
+}
 
 type Doc =
   | { state: "loading" }
@@ -80,10 +94,22 @@ export function EditorPane({
   /** Takes this editor out of the pair it mirrors with. */
   const leaveMirrorRef = useRef<(() => void) | null>(null);
 
+  /** A blueprint's text as its interactive view shows it. */
+  const [blueprintText, setBlueprintText] = useState<string | null>(null);
+  /** Whether a blueprint is shown as its interactive view rather than as text. */
+  const [showBlueprint, setShowBlueprint] = useState(() => !takeOpenAsText(path));
+  const topicFolder = useTopic((s) => s.folder);
+
+  /** The properties (front matter) as typed in their box. */
+  const [frontText, setFrontText] = useState("");
+  /** Whether the properties were edited here and not saved yet. */
+  const frontDirtyRef = useRef(false);
+
   const currentBody = () => editorRef.current?.getMarkdown() ?? null;
   const isDirty = () => {
     const body = currentBody();
-    return body !== null && savedBodyRef.current !== null && body !== savedBodyRef.current;
+    if (body === null || savedBodyRef.current === null) return false;
+    return body !== savedBodyRef.current || frontDirtyRef.current;
   };
 
   /** Whether `content` is exactly what this editor would write now. */
@@ -97,6 +123,14 @@ export function EditorPane({
     diskRef.current = content;
     mtimeRef.current = mtime;
     savedBodyRef.current = matchesMine(content) ? currentBody() : splitDocument(content).body;
+    // Properties saved from the document's other tab.
+    if (!frontDirtyRef.current && partsRef.current) {
+      const frontMatter = splitDocument(content).frontMatter;
+      if (frontMatter !== partsRef.current.frontMatter) {
+        partsRef.current = { ...partsRef.current, frontMatter };
+        setFrontText(frontInner(frontMatter));
+      }
+    }
     conflictRef.current = false;
     setConflict(false);
     setDeleted(false);
@@ -113,6 +147,8 @@ export function EditorPane({
     localDirtyRef.current = false;
     const parts = splitDocument(content);
     partsRef.current = parts;
+    frontDirtyRef.current = false;
+    setFrontText(frontInner(parts.frontMatter));
     mtimeRef.current = mtime;
     diskRef.current = content;
     savedBodyRef.current = null;
@@ -123,6 +159,7 @@ export function EditorPane({
     setSaveError(null);
     setStatus("saved");
     setDoc({ state: "ready", parts, version: versionRef.current });
+    setBlueprintText(content);
   }, []);
 
   const load = useCallback(async () => {
@@ -141,7 +178,7 @@ export function EditorPane({
       if (body === null || parts === null || savedBodyRef.current === null) return;
       // Deleted or renamed from the tree: writing would bring the file back.
       if (isGone(path)) return;
-      if (!force && (body === savedBodyRef.current || conflictRef.current)) return;
+      if (!force && ((body === savedBodyRef.current && !frontDirtyRef.current) || conflictRef.current)) return;
       // Only mirrored changes: the editor they were made in saves them.
       if (!force && !localDirtyRef.current && isMirrored(path)) return;
 
@@ -153,6 +190,7 @@ export function EditorPane({
         diskRef.current = content;
         mtimeRef.current = result.mtime;
         savedBodyRef.current = body;
+        if (partsRef.current?.frontMatter === parts.frontMatter) frontDirtyRef.current = false;
         conflictRef.current = false;
         setConflict(false);
         setDeleted(false);
@@ -178,8 +216,35 @@ export function EditorPane({
 
   const autosaver = useMemo(() => createAutosaver(() => write(false)), [write]);
 
+  /** The path this editor's document was read from. */
+  const loadedPathRef = useRef<string | null>(null);
   useEffect(() => {
+    const before = loadedPathRef.current;
+    loadedPathRef.current = path;
+    // The document (or its folder) was renamed: it is the same document, so
+    // keep the editor, with its undo history, and only take note of the file.
+    if (before !== null && before !== path && savedBodyRef.current !== null) {
+      void (async () => {
+        try {
+          const file = await api.readFile(path);
+          if (file.content === diskRef.current) {
+            mtimeRef.current = file.mtime;
+          } else if (isDirty()) {
+            conflictRef.current = true;
+            setConflict(true);
+          } else {
+            showContent(file.content, file.mtime);
+          }
+        } catch (e) {
+          setDoc({ state: "error", message: errorMessage(e) });
+        }
+      })();
+      rejoinMirror();
+      return;
+    }
     void load();
+    // `isDirty` and `rejoinMirror` only read refs.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [load]);
 
   // Let the rest of the app save this document before closing it.
@@ -268,6 +333,24 @@ export function EditorPane({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [path, showContent]);
 
+  /** Take part in mirroring under the document's current path. */
+  const rejoinMirror = () => {
+    leaveMirrorRef.current?.();
+    const editor = () => editorRef.current;
+    leaveMirrorRef.current = joinMirror(path, {
+      id,
+      body: () => editor()?.getMarkdown() ?? null,
+      hasUnsaved: () => isDirty(),
+      docJSON: () => editor()?.getDocJSON() ?? null,
+      setDoc: (json) => editor()?.setDocJSON(json) ?? false,
+      applySteps: (steps) => editor()?.applySteps(steps) ?? false,
+    });
+    // Two editors that followed each other before the rename still do.
+    const other = mirrorPeer(path, id);
+    const mine = editor()?.getDocJSON();
+    if (other && mine && JSON.stringify(other.docJSON()) === JSON.stringify(mine)) setMirrored(path, true);
+  };
+
   const onReady = useCallback((baseline: string) => {
     savedBodyRef.current = baseline;
     const top = restoreScrollRef.current;
@@ -279,16 +362,8 @@ export function EditorPane({
     }
 
     // Open in the other group too: pair up with that editor.
-    leaveMirrorRef.current?.();
+    rejoinMirror();
     const editor = () => editorRef.current;
-    leaveMirrorRef.current = joinMirror(path, {
-      id,
-      body: () => editor()?.getMarkdown() ?? null,
-      hasUnsaved: () => isDirty(),
-      docJSON: () => editor()?.getDocJSON() ?? null,
-      setDoc: (json) => editor()?.setDocJSON(json) ?? false,
-      applySteps: (steps) => editor()?.applySteps(steps) ?? false,
-    });
     const other = mirrorPeer(path, id);
     const theirs = other?.docJSON() ?? null;
     if (!other || theirs === null) return;
@@ -362,6 +437,30 @@ export function EditorPane({
     useTerminal.getState().submit(workspaceId, agentPasteText(path, section.markdown), section.name);
   };
 
+  const onFrontChange = (inner: string) => {
+    setFrontText(inner);
+    const parts = partsRef.current;
+    if (!parts) return;
+    partsRef.current = { ...parts, frontMatter: withFrontInner(parts.frontMatter, inner, parts.eol) };
+    frontDirtyRef.current = partsRef.current.frontMatter !== splitDocument(diskRef.current ?? "").frontMatter;
+    localDirtyRef.current = true;
+    const dirty = isDirty();
+    setStatus((s) => (s === "saving" ? s : dirty ? "dirty" : "saved"));
+    if (dirty) autosaver.schedule();
+  };
+
+  // A blueprint of the topic opens as its interactive view.
+  const blueprint =
+    doc.state === "ready" &&
+    noteKind(path, topicFolder) === "blueprint" &&
+    blueprintText !== null &&
+    isBlueprint(blueprintText);
+  const refreshBlueprint = () => {
+    const parts = partsRef.current;
+    const body = currentBody();
+    if (parts && body !== null) setBlueprintText(joinDocument(parts, body));
+  };
+
   const keepMine = () => {
     autosaver.cancel();
     void write(true);
@@ -371,6 +470,31 @@ export function EditorPane({
     autosaver.cancel();
     void load();
   };
+
+  // Scroll to text something asked for (a question of the topic map), once shown.
+  const pendingText = useStore((s) => s.pendingText);
+  const wantedText = pendingText && samePath(pendingText.path, path) ? pendingText.text : null;
+  useEffect(() => {
+    if (wantedText === null || !focused) return;
+    let tries = 0;
+    const timer = setInterval(() => {
+      const blocks = [...(paneRef.current?.querySelectorAll<HTMLElement>(".ProseMirror :is(li, p, h1, h2, h3, h4, h5, h6)") ?? [])];
+      tries += 1;
+      if (blocks.length === 0 && tries < 30) return;
+      clearInterval(timer);
+      useStore.getState().clearText();
+      const wanted = wantedText.replace(/\s+/g, "");
+      // The innermost block, so a list item wins over its list.
+      const found = blocks.reverse().find((b) => (b.textContent ?? "").replace(/\s+/g, "").includes(wanted));
+      if (!found) return;
+      found.scrollIntoView({ block: "center", behavior: "smooth" });
+      // Marked without touching the editor's own elements, which it would undo.
+      const range = document.createRange();
+      range.selectNodeContents(found);
+      flashHighlight(range);
+    }, 100);
+    return () => clearInterval(timer);
+  }, [wantedText, focused]);
 
   // Scroll to a heading that a link asked for, once this document is showing.
   const pendingAnchor = useStore((s) => s.pendingAnchor);
@@ -434,7 +558,45 @@ export function EditorPane({
         </div>
       )}
 
-      <div className="doc-scroll">
+      {blueprint && (
+        <div className="bp-switch" role="radiogroup" aria-label="藍圖的顯示方式">
+          <button
+            role="radio"
+            aria-checked={showBlueprint}
+            className={showBlueprint ? "is-on" : undefined}
+            onClick={() => {
+              refreshBlueprint();
+              setShowBlueprint(true);
+            }}
+          >
+            互動藍圖
+          </button>
+          <button
+            role="radio"
+            aria-checked={!showBlueprint}
+            className={!showBlueprint ? "is-on" : undefined}
+            onClick={() => setShowBlueprint(false)}
+          >
+            編輯原文
+          </button>
+        </div>
+      )}
+      {blueprint && showBlueprint && blueprintText !== null && (
+        <div className="doc-scroll bp-scroll">
+          <BlueprintView
+            path={path}
+            content={blueprintText}
+            active={active && focused}
+            onToggleGoal={(index, done) => {
+              if (editorRef.current?.setTask("你將學到", index, done)) {
+                // The editor reports the change a moment later.
+                setTimeout(refreshBlueprint, 0);
+              }
+            }}
+          />
+        </div>
+      )}
+      <div className="doc-scroll" hidden={blueprint && showBlueprint}>
         {doc.state === "loading" && <div className="doc-message">載入中…</div>}
         {doc.state === "error" && (
           <div className="doc-message doc-message-error">
@@ -446,8 +608,14 @@ export function EditorPane({
           <div className="doc-body" onContextMenu={openMenu}>
             {doc.parts.frontMatter && (
               <details className="front-matter">
-                <summary>Front matter</summary>
-                <pre>{doc.parts.frontMatter.trimEnd()}</pre>
+                <summary>屬性（front matter）</summary>
+                <textarea
+                  aria-label="文件的屬性"
+                  spellCheck={false}
+                  rows={Math.max(2, frontText.split("\n").length + 1)}
+                  value={frontText}
+                  onChange={(e) => onFrontChange(e.target.value)}
+                />
               </details>
             )}
             <MarkdownEditor

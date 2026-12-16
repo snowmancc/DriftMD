@@ -180,6 +180,63 @@ pub fn delete_file(path: &Path) -> AppResult<()> {
     trash::delete(path).map_err(|e| AppError::new("io", format!("無法刪除：{e}")))
 }
 
+/// A folder that lies inside one of the workspace folders without being one
+/// of them: the only folders DriftMD renames or deletes.
+fn check_subfolder(path: &Path, roots: &[String]) -> AppResult<PathBuf> {
+    let canon = path
+        .canonicalize()
+        .map_err(|_| AppError::not_found("找不到資料夾"))?;
+    if !canon.is_dir() {
+        return Err(AppError::invalid("這不是資料夾"));
+    }
+    let roots: Vec<PathBuf> = roots
+        .iter()
+        .filter_map(|r| Path::new(r).canonicalize().ok())
+        .collect();
+    if roots.contains(&canon) {
+        return Err(AppError::forbidden("加入 workspace 的資料夾本身不能在這裡改名或刪除"));
+    }
+    if !roots.iter().any(|root| canon.starts_with(root)) {
+        return Err(AppError::forbidden("資料夾不在任何 workspace 資料夾內"));
+    }
+    Ok(canon)
+}
+
+/// Rename a folder inside a workspace folder; returns its new path. Nothing
+/// that already exists is overwritten (changing only the letter case of the
+/// name is allowed).
+pub fn rename_folder(path: &Path, name: &str, roots: &[String]) -> AppResult<PathBuf> {
+    let name = valid_name(name)?;
+    check_subfolder(path, roots)?;
+    let old_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| AppError::invalid("無效的路徑"))?;
+    let target = path.with_file_name(name);
+    if name == old_name {
+        return Ok(target);
+    }
+    let case_only = name.to_lowercase() == old_name.to_lowercase();
+    if !case_only && target.exists() {
+        return Err(AppError::invalid(format!("「{name}」已經存在")));
+    }
+    std::fs::rename(path, &target).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::PermissionDenied {
+            AppError::new("io", "無法改名：資料夾或其中的檔案正被其他程式使用")
+        } else {
+            AppError::io(e)
+        }
+    })?;
+    Ok(target)
+}
+
+/// Move a folder inside a workspace folder, with everything in it, to the
+/// system's recycle bin.
+pub fn delete_folder(path: &Path, roots: &[String]) -> AppResult<()> {
+    check_subfolder(path, roots)?;
+    trash::delete(path).map_err(|e| AppError::new("io", format!("無法刪除：{e}")))
+}
+
 fn valid_name(name: &str) -> AppResult<&str> {
     let name = name.trim();
     if name.is_empty() {
@@ -278,6 +335,48 @@ mod tests {
         assert_eq!(create_folder(dir.path(), "out", &roots).unwrap_err().kind, "forbidden");
         assert!(!dir.path().join("out").exists());
         assert_eq!(create_folder(&root.join("gone"), "x", &roots).unwrap_err().kind, "not_found");
+    }
+
+    #[test]
+    fn folders_inside_the_workspace_can_be_renamed_but_never_over_something() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("notes");
+        let sub = root.join("未分類");
+        std::fs::create_dir_all(sub.join("deep")).unwrap();
+        std::fs::write(sub.join("a.md"), "a").unwrap();
+        std::fs::create_dir(root.join("taken")).unwrap();
+        std::fs::write(root.join("file.md"), "x").unwrap();
+        std::fs::create_dir(dir.path().join("outside")).unwrap();
+        let roots = vec![root.to_string_lossy().to_string()];
+
+        let renamed = rename_folder(&sub, " 型別系統 ", &roots).unwrap();
+        assert_eq!(renamed, root.join("型別系統"));
+        assert_eq!(std::fs::read_to_string(renamed.join("a.md")).unwrap(), "a");
+        assert!(renamed.join("deep").is_dir() && !sub.exists());
+
+        assert_eq!(rename_folder(&renamed, "taken", &roots).unwrap_err().kind, "invalid");
+        assert_eq!(rename_folder(&renamed, "file.md", &roots).unwrap_err().kind, "invalid");
+        assert!(renamed.is_dir());
+        // Only the letter case.
+        assert_eq!(rename_folder(&root.join("taken"), "TAKEN", &roots).unwrap(), root.join("TAKEN"));
+        for bad in ["", "a/b", "..", "x:y"] {
+            assert_eq!(rename_folder(&renamed, bad, &roots).unwrap_err().kind, "invalid", "{bad:?}");
+        }
+        assert_eq!(rename_folder(&root, "other", &roots).unwrap_err().kind, "forbidden");
+        assert_eq!(rename_folder(&dir.path().join("outside"), "x", &roots).unwrap_err().kind, "forbidden");
+        assert_eq!(rename_folder(&root.join("file.md"), "x", &roots).unwrap_err().kind, "invalid");
+        assert_eq!(rename_folder(&root.join("gone"), "x", &roots).unwrap_err().kind, "not_found");
+    }
+
+    #[test]
+    fn the_workspace_folders_themselves_are_never_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("notes");
+        std::fs::create_dir_all(&root).unwrap();
+        let roots = vec![root.to_string_lossy().to_string()];
+        assert_eq!(delete_folder(&root, &roots).unwrap_err().kind, "forbidden");
+        assert_eq!(delete_folder(dir.path(), &roots).unwrap_err().kind, "forbidden");
+        assert!(root.is_dir());
     }
 
     #[test]

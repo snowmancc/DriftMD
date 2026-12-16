@@ -5,6 +5,7 @@ import { changeStarts, diffLines, summarize, type DiffLine, type DiffRow } from 
 import { basename, samePath } from "../lib/paths";
 import { activeTab } from "../lib/split";
 import { useStore } from "../state/store";
+import { isView } from "../lib/views";
 
 type Result = { rows: DiffRow[] } | { error: string };
 
@@ -48,6 +49,10 @@ export function DiffView() {
   const load = useCallback(async () => {
     if (left === null || right === null) return;
     const mine = ++request.current;
+    if (isView(left) || isView(right)) {
+      setResult({ error: "主題總覽與全貌圖不是文件，只能比對兩份文件" });
+      return;
+    }
     try {
       // Compare what is on screen, not what was last saved.
       await useStore.getState().flushAll();

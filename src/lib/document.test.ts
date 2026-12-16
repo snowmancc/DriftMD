@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { joinDocument, splitDocument } from "./document";
+import { frontInner, joinDocument, splitDocument, withFrontInner } from "./document";
 
 describe("splitDocument / joinDocument", () => {
   it("passes a plain document through", () => {
@@ -51,5 +51,14 @@ describe("splitDocument / joinDocument", () => {
     expect(parts.bom).toBe(true);
     expect(parts.frontMatter).toBe("---\na: 1\n---\n");
     expect(joinDocument(parts, "new\n")).toBe("﻿---\na: 1\n---\nnew\n");
+  });
+});
+
+describe("editing front matter", () => {
+  it("changes only what is between the fences", () => {
+    const fm = "---\r\na: 1\r\nb: 2\r\n---\r\n\r\n";
+    expect(frontInner(fm)).toBe("a: 1\nb: 2");
+    expect(withFrontInner(fm, "a: 3\nb: 2\n", "\r\n")).toBe("---\r\na: 3\r\nb: 2\r\n---\r\n\r\n");
+    expect(withFrontInner("---\na: 1\n---", "", "\n")).toBe("---\n---");
   });
 });

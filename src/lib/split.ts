@@ -5,6 +5,8 @@
  * has tabs: when the left one empties, the right one takes its place.
  */
 
+import { movedPath } from "./paths";
+
 export type Side = "left" | "right";
 
 export interface Tab {
@@ -228,6 +230,12 @@ export function cycle(layout: Layout, step: 1 | -1): Layout {
   if (tabs.length < 2 || at < 0) return layout;
   const next = tabs[(at + step + tabs.length) % tabs.length];
   return withGroup(layout, layout.focus, tabs, next.id);
+}
+
+/** Every tab of a document in the folder `from` follows it to `to`. */
+export function renameFolder(layout: Layout, from: string, to: string): Layout {
+  const fix = (tabs: Tab[]) => tabs.map((t) => ({ ...t, path: movedPath(t.path, from, to) ?? t.path }));
+  return { ...layout, left: fix(layout.left), right: fix(layout.right) };
 }
 
 export function renamePath(layout: Layout, from: string, to: string): Layout {

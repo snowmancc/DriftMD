@@ -5,7 +5,11 @@ import { ask, open } from "@tauri-apps/plugin-dialog";
 import { DiffView } from "./components/DiffView";
 import { EditorPane } from "./components/EditorPane";
 import { FileTree } from "./components/FileTree";
+import { NewWorkspaceDialog } from "./components/NewWorkspaceDialog";
 import { TabBar } from "./components/TabBar";
+import { ViewPane } from "./components/ViewPane";
+import { VideoDialog } from "./components/VideoDialog";
+import { isView, OVERVIEW, TOPIC_GRAPH } from "./lib/views";
 import { TerminalDock } from "./components/TerminalDock";
 import { WorkspaceSwitcher } from "./components/WorkspaceSwitcher";
 import { nextWidthSetting, WIDTH_LABEL, widthSetting } from "./lib/contentWidth";
@@ -13,6 +17,8 @@ import { basename, countFiles } from "./lib/paths";
 import { allTabs, activeId, clampSplit, findTab, focusedTab, isSplit } from "./lib/split";
 import { nextThemeSetting, resolveTheme, THEME_LABEL, themeSetting } from "./lib/theme";
 import { activeWorkspace, useStore } from "./state/store";
+import { TopicWatcher } from "./state/topic";
+import { remindToIntegrate } from "./components/Learning";
 import "./App.css";
 
 async function pickFolder(): Promise<void> {
@@ -26,6 +32,7 @@ async function pickFolder(): Promise<void> {
 function Welcome() {
   const createWorkspace = useStore((s) => s.createWorkspace);
   const [name, setName] = useState("");
+  const [topic, setTopic] = useState(false);
   const submit = (e: FormEvent) => {
     e.preventDefault();
     void createWorkspace(name);
@@ -47,6 +54,13 @@ function Welcome() {
           建立
         </button>
       </form>
+      <p>
+        想圍繞一個主題和 agent 一起學？
+        <button className="link-button" onClick={() => setTopic(true)}>
+          建立學習主題…
+        </button>
+      </p>
+      {topic && <NewWorkspaceDialog initialKind="topic" close={() => setTopic(false)} />}
     </div>
   );
 }
@@ -159,6 +173,12 @@ function Sidebar() {
   return (
     <aside className="sidebar">
       <WorkspaceSwitcher />
+      {ws?.topic && (
+        <nav className="topic-links" aria-label="學習主題">
+          <button onClick={() => void useStore.getState().openFile(OVERVIEW)}>主題總覽</button>
+          <button onClick={() => void useStore.getState().openFile(TOPIC_GRAPH)}>全貌圖</button>
+        </nav>
+      )}
       <div className="sidebar-body">
         {ws && ws.folders.length === 0 && (
           <p className="sidebar-hint">這個 workspace 還沒有資料夾。</p>
@@ -211,6 +231,11 @@ export default function App() {
     // A save that fails or never finishes must not leave the window impossible
     // to close: after a short wait, say what is unsaved and let the user decide.
     const unlistenClose = getCurrentWindow().onCloseRequested(async (event) => {
+      // A stretch of learning not integrated yet: the agent ends with the window.
+      if (!(await remindToIntegrate())) {
+        event.preventDefault();
+        return;
+      }
       const finished = await Promise.race([
         useStore.getState().flushAll().then(
           () => true,
@@ -245,7 +270,8 @@ export default function App() {
       const state = useStore.getState();
       if (e.key === "`" && !e.shiftKey) {
         e.preventDefault();
-        state.setTerminal(!state.config.terminalOpen);
+        if (!state.config.terminalOpen) state.setTerminal(true);
+        else void remindToIntegrate().then((go) => go && useStore.getState().setTerminal(false));
         return;
       }
       // Inside the terminal these keys belong to the program running there.
@@ -364,10 +390,21 @@ export default function App() {
             {(["left", "right"] as const).flatMap((side) =>
               (side === "left" ? layout.left : layout.right).map((tab) => {
                 const shown = tab.id === activeId(layout, side);
+                if (isView(tab.path)) {
+                  return (
+                    <ViewPane
+                      key={tab.id}
+                      tab={tab}
+                      shown={shown}
+                      side={side}
+                      focused={shown && layout.focus === side}
+                    />
+                  );
+                }
                 return (
-                  // A renamed document is a new editor; a moved tab is the same one.
+                  // A tab keeps its editor when it moves, and when its document is renamed.
                   <EditorPane
-                    key={`${tab.id}:${tab.path}`}
+                    key={tab.id}
                     tab={tab}
                     shown={shown}
                     side={side}
@@ -396,6 +433,8 @@ export default function App() {
         )}
       </main>
       {hasWorkspace && <TerminalDock />}
+      <TopicWatcher />
+      <VideoDialog />
       {error && (
         <div className="toast" role="alert">
           <span>{error}</span>

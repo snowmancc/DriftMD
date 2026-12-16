@@ -25,6 +25,13 @@ export function setInputReadyListener(listener: (workspaceId: string) => void): 
   inputReady = listener;
 }
 
+/** Told each time a workspace's program writes output. */
+let outputSeen: ((workspaceId: string) => void) | null = null;
+
+export function setOutputListener(listener: (workspaceId: string) => void): void {
+  outputSeen = listener;
+}
+
 function entry(workspaceId: string): Entry {
   const existing = entries.get(workspaceId);
   if (existing) return existing;
@@ -108,12 +115,14 @@ export async function connectTerminal(
     resume,
     e.term.cols,
     e.term.rows,
-    (data) =>
+    (data) => {
+      outputSeen?.(workspaceId);
       e.term.write(data, () => {
         // A program that turns on bracketed paste is ready for pasted text
         // and will not take its lines as separate entries.
         if (e.term.modes.bracketedPasteMode) inputReady?.(workspaceId);
-      }),
+      });
+    },
   );
   e.sessionId = info.id;
   // The view may have been resized while the session was starting.
@@ -131,6 +140,14 @@ export function pasteIntoTerminal(workspaceId: string, sessionId: string, text: 
   if (!e || e.sessionId !== sessionId || !e.term.modes.bracketedPasteMode) return false;
   e.term.paste(text);
   e.term.focus();
+  return true;
+}
+
+/** Send keys to the session as if typed (for Enter after a paste). */
+export function typeIntoTerminal(workspaceId: string, sessionId: string, keys: string): boolean {
+  const e = entries.get(workspaceId);
+  if (!e || e.sessionId !== sessionId) return false;
+  api.sessionWrite(sessionId, keys).catch(() => {});
   return true;
 }
 

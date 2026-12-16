@@ -2,10 +2,14 @@ mod agent_env;
 mod commands;
 mod config;
 mod fsops;
+mod http;
 mod models;
 mod pty;
+mod relink;
+mod topic;
 mod tree;
 mod watcher;
+mod youtube;
 
 use commands::AppState;
 use serde::Serialize;
@@ -154,6 +158,12 @@ pub fn run() {
             commands::create_folder,
             commands::rename_file,
             commands::delete_file,
+            commands::rename_folder,
+            commands::delete_folder,
+            commands::create_topic,
+            commands::topic_changes,
+            commands::youtube_existing,
+            commands::youtube_prepare,
             commands::get_startup_file,
             commands::set_terminal_state,
             commands::agent_status,

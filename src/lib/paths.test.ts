@@ -6,6 +6,8 @@ import {
   dirname,
   findFile,
   isInside,
+  joinPath,
+  movedPath,
   resolveLocalImage,
   samePath,
 } from "./paths";
@@ -102,5 +104,21 @@ describe("resolveLocalImage", () => {
 
   it("cannot climb above the drive root", () => {
     expect(resolveLocalImage("../../../../x.png", doc)).toBe("C:\\x.png");
+  });
+});
+
+describe("movedPath", () => {
+  it("puts the new name in place of the old one, inside the folder only", () => {
+    expect(movedPath("C:\\n\\old\\a.md", "C:\\n\\old", "C:\\n\\new")).toBe("C:\\n\\new\\a.md");
+    expect(movedPath("C:\\n\\Old\\s\\a.md", "C:\\n\\old\\", "C:\\n\\new")).toBe("C:\\n\\new\\s\\a.md");
+    expect(movedPath("C:\\n\\old", "C:\\n\\old", "C:\\n\\new")).toBe("C:\\n\\new");
+    expect(movedPath("C:\\n\\older\\a.md", "C:\\n\\old", "C:\\n\\new")).toBeNull();
+  });
+});
+
+describe("joinPath", () => {
+  it("uses the folder's separator", () => {
+    expect(joinPath("C:\\notes\\", "概念", "a.md")).toBe("C:\\notes\\概念\\a.md");
+    expect(joinPath("/home/me", "a.md")).toBe("/home/me/a.md");
   });
 });

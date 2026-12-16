@@ -1,17 +1,19 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { activeWorkspace, useStore } from "../state/store";
+import { NewWorkspaceDialog } from "./NewWorkspaceDialog";
+import { remindToIntegrate } from "./Learning";
 
-type Mode = "closed" | "menu" | "create" | "rename";
+type Mode = "closed" | "menu" | "rename";
 
 export function WorkspaceSwitcher() {
   const config = useStore((s) => s.config);
   const switchWorkspace = useStore((s) => s.switchWorkspace);
-  const createWorkspace = useStore((s) => s.createWorkspace);
   const renameWorkspace = useStore((s) => s.renameWorkspace);
   const deleteWorkspace = useStore((s) => s.deleteWorkspace);
 
   const [mode, setMode] = useState<Mode>("closed");
+  const [creating, setCreating] = useState(false);
   const [name, setName] = useState("");
   const rootRef = useRef<HTMLDivElement>(null);
   const current = activeWorkspace(config);
@@ -34,12 +36,7 @@ export function WorkspaceSwitcher() {
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    const ok =
-      mode === "create"
-        ? await createWorkspace(name)
-        : current
-          ? await renameWorkspace(current.id, name)
-          : false;
+    const ok = current ? await renameWorkspace(current.id, name) : false;
     if (ok) setMode("closed");
   };
 
@@ -62,6 +59,11 @@ export function WorkspaceSwitcher() {
         onClick={() => setMode(mode === "closed" ? "menu" : "closed")}
       >
         <span className="ws-name">{current?.name ?? "尚無 workspace"}</span>
+        {current?.topic && (
+          <span className="ws-topic" title="學習主題">
+            學習
+          </span>
+        )}
         <span className="ws-caret" aria-hidden="true">
           ▾
         </span>
@@ -75,15 +77,20 @@ export function WorkspaceSwitcher() {
               role="menuitemradio"
               aria-checked={w.id === current?.id}
               className={`ws-item${w.id === current?.id ? " is-current" : ""}`}
-              onClick={() => {
+              onClick={async () => {
                 setMode("closed");
-                void switchWorkspace(w.id);
+                if (w.id === current?.id || (await remindToIntegrate())) void switchWorkspace(w.id);
               }}
             >
               <span className="ws-check" aria-hidden="true">
                 {w.id === current?.id ? "✓" : ""}
               </span>
               <span className="ws-item-name">{w.name}</span>
+              {w.topic && (
+                <span className="ws-topic" title="學習主題">
+                  學習
+                </span>
+              )}
             </button>
           ))}
           {config.workspaces.length > 0 && <div className="ws-sep" />}
@@ -91,8 +98,8 @@ export function WorkspaceSwitcher() {
             role="menuitem"
             className="ws-item"
             onClick={() => {
-              setName("");
-              setMode("create");
+              setMode("closed");
+              setCreating(true);
             }}
           >
             <span className="ws-check" aria-hidden="true">
@@ -124,11 +131,11 @@ export function WorkspaceSwitcher() {
         </div>
       )}
 
-      {(mode === "create" || mode === "rename") && (
+      {creating && <NewWorkspaceDialog close={() => setCreating(false)} />}
+
+      {mode === "rename" && (
         <form className="ws-menu ws-form" onSubmit={(e) => void submit(e)}>
-          <label htmlFor="ws-name-input">
-            {mode === "create" ? "新 workspace 的名稱" : "重新命名 workspace"}
-          </label>
+          <label htmlFor="ws-name-input">重新命名 workspace</label>
           <input
             id="ws-name-input"
             autoFocus
@@ -142,7 +149,7 @@ export function WorkspaceSwitcher() {
               取消
             </button>
             <button type="submit" className="primary" disabled={!name.trim()}>
-              {mode === "create" ? "建立" : "儲存"}
+              儲存
             </button>
           </div>
         </form>

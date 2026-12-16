@@ -19,6 +19,22 @@ export function isInside(path: string, folder: string): boolean {
   return p === f || p.startsWith(f + "/");
 }
 
+/**
+ * Where `path` is after the folder or document `from` was renamed to `to`:
+ * the same path with `to` in place of `from`, or null when it is not inside.
+ */
+export function movedPath(path: string, from: string, to: string): string | null {
+  if (!isInside(path, from)) return null;
+  const rest = path.slice(from.replace(/[\\/]+$/, "").length);
+  return to.replace(/[\\/]+$/, "") + rest;
+}
+
+/** `name` inside the folder `dir`, with the folder's kind of separator. */
+export function joinPath(dir: string, ...names: string[]): string {
+  const sep = dir.includes("\\") || !dir.includes("/") ? "\\" : "/";
+  return [dir.replace(/[\\/]+$/, ""), ...names].join(sep);
+}
+
 export function basename(path: string): string {
   const parts = path.split(/[\\/]/).filter(Boolean);
   return parts[parts.length - 1] ?? path;

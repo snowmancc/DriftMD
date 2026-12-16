@@ -6,7 +6,7 @@ use crate::models::{
 };
 use crate::pty::{Sessions, Spawn};
 use crate::watcher::{self, WatchState};
-use crate::{agent_env, config, fsops, tree};
+use crate::{agent_env, config, fsops, relink, topic, tree, youtube};
 use serde::Serialize;
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::Emitter;
@@ -315,12 +315,198 @@ pub fn create_folder(state: State<AppState>, dir: String, name: String) -> AppRe
     Ok(path.to_string_lossy().to_string())
 }
 
-/// Rename a document within its folder; returns its new path.
-#[tauri::command]
-pub fn rename_file(state: State<AppState>, path: String, name: String) -> AppResult<String> {
+/// What a rename did: where the document or folder is now, and which
+/// documents had their links to it updated.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Renamed {
+    pub path: String,
+    pub updated: Vec<String>,
+    pub failed: Vec<String>,
+}
+
+/// The folders of the workspace that holds `path` (all workspace folders if
+/// none holds it), where links to it can be.
+fn roots_holding(state: &AppState, path: &Path) -> Vec<String> {
+    let canon = fsops::canonical(path);
+    let guard = state.config.lock().unwrap();
+    let inside = |folder: &String| {
+        let root = Path::new(folder).canonicalize().ok();
+        matches!((&canon, root), (Some(p), Some(r)) if p.starts_with(&r))
+    };
+    guard
+        .workspaces
+        .iter()
+        .find(|w| w.folders.iter().any(inside))
+        .map(|w| w.folders.clone())
+        .unwrap_or_else(|| guard.workspaces.iter().flat_map(|w| w.folders.clone()).collect())
+}
+
+fn relinked(target: PathBuf, from: &Path, roots: &[String]) -> Renamed {
+    let result = if target == from {
+        relink::Relinked::default()
+    } else {
+        relink::relink_all(roots, from, &target)
+    };
+    let text = |paths: Vec<PathBuf>| paths.iter().map(|p| p.to_string_lossy().to_string()).collect();
+    Renamed {
+        path: target.to_string_lossy().to_string(),
+        updated: text(result.updated),
+        failed: text(result.failed),
+    }
+}
+
+/// Rename a document within its folder, then update the links to it.
+#[tauri::command(async)]
+pub fn rename_file(state: State<AppState>, path: String, name: String) -> AppResult<Renamed> {
     state.check(&path)?;
-    let target = fsops::rename_file(Path::new(&path), &name)?;
-    Ok(target.to_string_lossy().to_string())
+    let from = PathBuf::from(&path);
+    let roots = roots_holding(&state, &from);
+    let target = fsops::rename_file(&from, &name)?;
+    Ok(relinked(target, &from, &roots))
+}
+
+/// Rename a folder inside a workspace folder, then update the links to the
+/// documents in it.
+#[tauri::command(async)]
+pub fn rename_folder(state: State<AppState>, path: String, name: String) -> AppResult<Renamed> {
+    let from = PathBuf::from(&path);
+    let roots = roots_holding(&state, &from);
+    let target = fsops::rename_folder(&from, &name, &state.all_roots())?;
+    Ok(relinked(target, &from, &roots))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TopicCreated {
+    pub config: AppConfig,
+    /// The topic's map, to open first.
+    pub map: String,
+}
+
+/// Create a learning topic: a workspace with one topic folder that gets the
+/// topic layout. The folder is a new one named after the topic in `parent`,
+/// or the existing `folder`, which only gets what it is missing.
+#[tauri::command(async)]
+#[allow(clippy::too_many_arguments)]
+pub fn create_topic(
+    app: AppHandle,
+    state: State<AppState>,
+    watch: State<WatchState>,
+    name: String,
+    parent: Option<String>,
+    folder: Option<String>,
+    goal: String,
+    mode: String,
+    target_date: String,
+    scope: String,
+    created: String,
+) -> AppResult<TopicCreated> {
+    topic::check_mode(&mode)?;
+    if name.trim().is_empty() {
+        return Err(AppError::invalid("請輸入主題名稱"));
+    }
+    if goal.trim().is_empty() {
+        return Err(AppError::invalid("請用一句話寫下學習目標"));
+    }
+    let dir = match (parent, folder) {
+        (Some(parent), _) => topic::new_folder(Path::new(&parent), &name)?,
+        (None, Some(folder)) if Path::new(&folder).is_dir() => PathBuf::from(folder),
+        (None, Some(_)) => return Err(AppError::not_found("找不到選擇的資料夾")),
+        (None, None) => return Err(AppError::invalid("請選擇主題資料夾的位置")),
+    };
+    let info = topic::TopicInfo {
+        name: name.trim().to_string(),
+        goal: goal.trim().to_string(),
+        mode,
+        target_date,
+        scope,
+        created,
+    };
+    let map = topic::scaffold(&dir, &info)?;
+    let dir_text = dir.to_string_lossy().to_string();
+    let cfg = state.mutate(|c| {
+        let id = config::create_workspace(c, &info.name)?;
+        config::add_folder(c, &id, &dir_text)?;
+        if let Some(ws) = c.workspaces.iter_mut().find(|w| w.id == id) {
+            ws.topic = ws.folders.first().cloned();
+        }
+        Ok(())
+    })?;
+    allow_assets(&app, &dir);
+    refresh_watch(&app, &state, &watch);
+    Ok(TopicCreated {
+        config: cfg,
+        map: map.to_string_lossy().to_string(),
+    })
+}
+
+/// When the notes and the journal of a topic folder last changed.
+#[tauri::command(async)]
+pub fn topic_changes(state: State<AppState>, folder: String) -> AppResult<topic::Changes> {
+    let dir = fsops::check_inside(Path::new(&folder), &state.all_roots())?;
+    Ok(topic::changes(&dir))
+}
+
+/// Notes of the workspace already made from the video at `url`, and the
+/// video's id. A playlist or an address that is not a video is refused here.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoCheck {
+    pub id: String,
+    pub existing: Vec<String>,
+}
+
+#[tauri::command(async)]
+pub fn youtube_existing(state: State<AppState>, workspace_id: String, url: String) -> AppResult<VideoCheck> {
+    let id = youtube::video_id(&url).map_err(|p| AppError::invalid(p.message()))?;
+    let ws = state.workspace(&workspace_id)?;
+    Ok(VideoCheck {
+        existing: youtube::notes_for(&id, &ws.folders),
+        id,
+    })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoNote {
+    pub video: youtube::Video,
+    /// The note written in the folder, or None when the video cannot be used.
+    pub note: Option<String>,
+}
+
+/// Read the video at `url` from YouTube; when it can be used, write its note
+/// (properties, headings for the agent, the full transcript) in `dir`.
+#[tauri::command(async)]
+pub fn youtube_prepare(state: State<AppState>, url: String, dir: String, today: String) -> AppResult<VideoNote> {
+    let id = youtube::video_id(&url).map_err(|p| AppError::invalid(p.message()))?;
+    let dir = fsops::check_inside(Path::new(&dir), &state.all_roots())?;
+    if !dir.is_dir() {
+        return Err(AppError::invalid("請選擇要放筆記的資料夾"));
+    }
+    let video = youtube::fetch(&id).map_err(|e| AppError::new("io", e))?;
+    if video.problem.is_some() {
+        return Ok(VideoNote { video, note: None });
+    }
+    let path = youtube::free_note_path(&dir, &video.title);
+    let text = youtube::note_text(&video, &today);
+    match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+        Ok(mut file) => {
+            use std::io::Write;
+            file.write_all(text.as_bytes()).map_err(AppError::io)?;
+        }
+        Err(e) => return Err(AppError::io(e)),
+    }
+    Ok(VideoNote {
+        video,
+        note: Some(path.to_string_lossy().to_string()),
+    })
+}
+
+/// Move a folder inside a workspace folder to the recycle bin.
+#[tauri::command(async)]
+pub fn delete_folder(state: State<AppState>, path: String) -> AppResult<()> {
+    fsops::delete_folder(Path::new(&path), &state.all_roots())
 }
 
 /// Move a document to the recycle bin.

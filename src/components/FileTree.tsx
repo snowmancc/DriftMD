@@ -2,8 +2,10 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { api, errorMessage, type TreeNode } from "../lib/api";
 import { markdownLinkTo } from "../lib/links";
-import { samePath } from "../lib/paths";
+import { countFiles, isInside, samePath } from "../lib/paths";
 import { useStore } from "../state/store";
+import { LearningItems } from "./Learning";
+import { useVideoDialog } from "./VideoDialog";
 
 function stripExtension(name: string): string {
   return name.replace(/\.(md|markdown)$/i, "");
@@ -114,6 +116,7 @@ function Node({
   const createFile = useStore((s) => s.createFile);
   const cancelCreate = useStore((s) => s.cancelCreate);
   const renameFile = useStore((s) => s.renameFile);
+  const renameFolder = useStore((s) => s.renameFolder);
   const cancelRename = useStore((s) => s.cancelRename);
   const expanded = useStore((s) => s.expanded.has(node.path));
   const active = useStore(
@@ -156,6 +159,20 @@ function Node({
           <span className="tree-label">{stripExtension(node.name)}</span>
         </button>
       </li>
+    );
+  }
+
+  if (renaming && !isRoot) {
+    return (
+      <NameRow
+        depth={depth}
+        initial={node.name}
+        ext=""
+        label={`${node.name} 的新名稱`}
+        placeholder="資料夾名稱"
+        onSubmit={(name) => renameFolder(node.path, name)}
+        onCancel={cancelRename}
+      />
     );
   }
 
@@ -246,10 +263,14 @@ function Node({
 /** Asks before a document is deleted. Esc or 取消 keeps it. */
 function ConfirmDelete({ node, close }: { node: TreeNode; close: () => void }) {
   const deleteFile = useStore((s) => s.deleteFile);
+  const deleteFolder = useStore((s) => s.deleteFolder);
+  const folder = node.kind === "dir";
   const unsaved = useStore((s) => {
     const tab = s.tabs.find((t) => samePath(t, node.path));
     return tab !== undefined && s.docStatus[tab] !== undefined && s.docStatus[tab] !== "saved";
   });
+  const openInside = useStore((s) => (folder ? s.tabs.filter((t) => isInside(t, node.path)).length : 0));
+  const documents = folder ? countFiles(node.children) : 0;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -270,13 +291,23 @@ function ConfirmDelete({ node, close }: { node: TreeNode; close: () => void }) {
         aria-labelledby="confirm-delete-title"
         aria-describedby="confirm-delete-text"
       >
-        <h2 id="confirm-delete-title">刪除「{stripExtension(node.name)}」？</h2>
+        <h2 id="confirm-delete-title">
+          {folder ? `刪除資料夾「${node.name}」？` : `刪除「${stripExtension(node.name)}」？`}
+        </h2>
         <div id="confirm-delete-text">
           <p className="modal-path">{node.path}</p>
-          <p>
-            檔案會移到資源回收筒。
-            {unsaved && "這份文件尚未儲存的變更會一併捨棄。"}
-          </p>
+          {folder ? (
+            <p>
+              {documents > 0 ? `內含 ${documents} 份 Markdown 文件。` : "裡面沒有 Markdown 文件。"}
+              整個資料夾（包括其中的其他檔案）會移到資源回收筒，可以從那裡救回。
+              {openInside > 0 && `其中開著的 ${openInside} 份文件會先儲存，再關閉頁籤。`}
+            </p>
+          ) : (
+            <p>
+              檔案會移到資源回收筒。
+              {unsaved && "這份文件尚未儲存的變更會一併捨棄。"}
+            </p>
+          )}
         </div>
         <div className="modal-actions">
           <button autoFocus onClick={close}>
@@ -286,7 +317,7 @@ function ConfirmDelete({ node, close }: { node: TreeNode; close: () => void }) {
             className="danger"
             onClick={() => {
               close();
-              void deleteFile(node.path);
+              void (folder ? deleteFolder(node.path) : deleteFile(node.path));
             }}
           >
             刪除
@@ -390,6 +421,17 @@ function TreeMenu({
               新增資料夾
             </button>
           )}
+          {!isRoot && !addOnly && (
+            <button
+              role="menuitem"
+              onClick={() => {
+                close();
+                startRename(node.path);
+              }}
+            >
+              重新命名
+            </button>
+          )}
           {isRoot && !addOnly && (
             <button
               role="menuitem"
@@ -400,6 +442,18 @@ function TreeMenu({
               }}
             >
               從 workspace 移除
+            </button>
+          )}
+          {!addOnly && !node.missing && (
+            <button
+              role="menuitem"
+              title="會連到 YouTube 取得影片資訊與字幕"
+              onClick={() => {
+                close();
+                useVideoDialog.getState().open(node.path);
+              }}
+            >
+              從 YouTube 影片建立筆記…
             </button>
           )}
           {!addOnly && (
@@ -423,6 +477,18 @@ function TreeMenu({
               }}
             >
               複製路徑
+            </button>
+          )}
+          {!isRoot && !addOnly && (
+            <button
+              role="menuitem"
+              className="menu-danger"
+              onClick={() => {
+                close();
+                askDelete(node);
+              }}
+            >
+              刪除
             </button>
           )}
         </>
@@ -479,6 +545,7 @@ function TreeMenu({
           >
             刪除
           </button>
+          <LearningItems path={node.path} close={close} />
         </>
       )}
     </div>

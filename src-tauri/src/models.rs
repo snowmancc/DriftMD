@@ -17,6 +17,9 @@ pub struct Workspace {
     /// "right" when the right group had the focus.
     pub active_side: String,
     pub expanded: Vec<String>,
+    /// For a learning topic: its topic folder (one of `folders`). Everything
+    /// else about the topic is in the folder's files.
+    pub topic: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -60,6 +63,9 @@ pub struct AgentStatus {
     pub agent_program: Option<String>,
     /// An earlier conversation of this workspace's agent can be continued.
     pub has_conversation: bool,
+    /// The workspace is a learning topic: the agent follows the learning
+    /// loop and may search and read the web without asking.
+    pub learning: bool,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]

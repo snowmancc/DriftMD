@@ -32,6 +32,11 @@ export interface MarkdownEditorHandle {
   selectionMarkdown(): string | null;
   /** Paste plain text at the cursor, as if pasted from the clipboard. */
   pasteText(text: string): void;
+  /**
+   * Tick or untick the `index`-th task (0-based) in the section under the
+   * heading that starts with `heading`. False if there is no such task.
+   */
+  setTask(heading: string, index: number, checked: boolean): boolean;
 }
 
 /** Marks a change that came from the document's other editor. */
@@ -170,6 +175,47 @@ export function MarkdownEditor({
           });
         } catch {
           return null;
+        }
+      },
+      setTask: (heading, index, checked) => {
+        const crepe = crepeRef.current;
+        if (!crepe) return false;
+        try {
+          return crepe.editor.action((ctx) => {
+            const view = ctx.get(editorViewCtx);
+            const doc = view.state.doc;
+            let inSection = false;
+            let level = 0;
+            let start = -1;
+            let end = doc.content.size;
+            doc.forEach((node, offset) => {
+              if (node.type.name !== "heading") return;
+              const nodeLevel = Number(node.attrs.level);
+              if (inSection && end === doc.content.size && nodeLevel <= level) end = offset;
+              if (!inSection && node.textContent.trim().startsWith(heading)) {
+                inSection = true;
+                level = nodeLevel;
+                start = offset + node.nodeSize;
+              }
+            });
+            if (start < 0) return false;
+            let seen = 0;
+            let target = -1;
+            doc.nodesBetween(start, end, (node, pos) => {
+              if (target >= 0) return false;
+              if (node.type.name === "list_item" && typeof node.attrs.checked === "boolean") {
+                if (seen === index) target = pos;
+                seen += 1;
+              }
+              return true;
+            });
+            if (target < 0) return false;
+            const node = doc.nodeAt(target)!;
+            view.dispatch(view.state.tr.setNodeMarkup(target, undefined, { ...node.attrs, checked }));
+            return true;
+          });
+        } catch {
+          return false;
         }
       },
       pasteText: (text) => {

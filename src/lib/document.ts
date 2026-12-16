@@ -22,6 +22,26 @@ export function splitDocument(content: string): DocumentParts {
   return { bom, frontMatter, body: text.slice(frontMatter.length), eol };
 }
 
+/** The text between a front matter block's fences, with `\n` line breaks. */
+export function frontInner(frontMatter: string): string {
+  const lines = frontMatter.split(/\r?\n/);
+  const close = lines.findIndex((line, i) => i > 0 && /^---[ \t]*$/.test(line));
+  return close < 0 ? "" : lines.slice(1, close).join("\n");
+}
+
+/**
+ * The block with new text between its fences; the fences and the blank
+ * lines after the block stay as they were.
+ */
+export function withFrontInner(frontMatter: string, inner: string, eol: "\n" | "\r\n"): string {
+  const lines = frontMatter.split(/\r?\n/);
+  const close = lines.findIndex((line, i) => i > 0 && /^---[ \t]*$/.test(line));
+  if (close < 0) return frontMatter;
+  const text = inner.replace(/\r\n/g, "\n").replace(/\n+$/, "");
+  const middle = text === "" ? [] : text.split("\n");
+  return [lines[0], ...middle, ...lines.slice(close)].join(eol);
+}
+
 /** Rebuild the file text from the untouched parts and the edited body. */
 export function joinDocument(parts: Omit<DocumentParts, "body">, body: string): string {
   let normalized = body.replace(/\r\n/g, "\n");

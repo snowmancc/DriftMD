@@ -10,6 +10,8 @@ import { basename } from "../lib/paths";
 import { activeId, findTab, isSplit, otherSide, tabsOf, type Side, type Tab } from "../lib/split";
 import { dropIndex } from "../lib/tabs";
 import { useStore, type SaveStatus } from "../state/store";
+import { LearningItems } from "./Learning";
+import { isView, viewTitle } from "../lib/views";
 
 const STATUS_TEXT: Record<SaveStatus, string> = {
   saved: "已儲存",
@@ -22,6 +24,7 @@ const STATUS_TEXT: Record<SaveStatus, string> = {
 const DRAG_THRESHOLD = 5;
 
 function tabTitle(path: string): string {
+  if (isView(path)) return viewTitle(path);
   return basename(path).replace(/\.(md|markdown)$/i, "");
 }
 
@@ -147,6 +150,7 @@ function TabMenu({ menu, close }: { menu: MenuState; close: () => void }) {
       >
         關閉全部分頁
       </button>
+      <LearningItems path={found.tab.path} close={close} />
     </div>
   );
 }
