@@ -357,15 +357,31 @@ pub fn history_folder(dir: &Path) -> String {
 }
 
 /// Whether the agent has a conversation from this environment to continue.
-/// Only looks at file names; conversations are never read.
 pub fn has_conversation(root: &Path, dir: &Path) -> bool {
-    std::fs::read_dir(root.join(history_folder(dir)))
-        .map(|entries| {
-            entries
-                .flatten()
-                .any(|e| e.path().extension().is_some_and(|x| x == "jsonl"))
+    latest_conversation(root, dir).is_some()
+}
+
+/// The id of the conversation in this environment that changed last. Only file
+/// names and times are looked at; conversations are never read.
+///
+/// The id is passed to `--resume` instead of using `--continue`, which skips a
+/// conversation that Claude Code recorded as started from another session.
+pub fn latest_conversation(root: &Path, dir: &Path) -> Option<String> {
+    let entries = std::fs::read_dir(root.join(history_folder(dir))).ok()?;
+    entries
+        .flatten()
+        .filter_map(|e| {
+            let path = e.path();
+            if path.extension()? != "jsonl" {
+                return None;
+            }
+            let id = path.file_stem()?.to_str()?.to_string();
+            let plain = !id.is_empty() && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-');
+            let time = e.metadata().ok()?.modified().ok()?;
+            plain.then_some((time, id))
         })
-        .unwrap_or(false)
+        .max()
+        .map(|(_, id)| id)
 }
 
 /// How to start the agent program.
@@ -483,7 +499,7 @@ pub fn check_version(agent: &AgentProgram) -> AppResult<()> {
 }
 
 /// The agent's command line: program, then arguments.
-pub fn launch_args(agent: &AgentProgram, dir: &Path, resume: bool) -> Vec<String> {
+pub fn launch_args(agent: &AgentProgram, dir: &Path, resume: Option<&str>) -> Vec<String> {
     let mut args = agent.prefix.clone();
     args.extend([
         "--settings".to_string(),
@@ -492,8 +508,9 @@ pub fn launch_args(agent: &AgentProgram, dir: &Path, resume: bool) -> Vec<String
         "project,local".to_string(),
         "--strict-mcp-config".to_string(),
     ]);
-    if resume {
-        args.push("--continue".to_string());
+    if let Some(id) = resume {
+        args.push("--resume".to_string());
+        args.push(id.to_string());
     }
     args
 }
@@ -946,8 +963,19 @@ mod tests {
         let folder = root.join(history_folder(&env));
         std::fs::create_dir_all(folder.join("memory")).unwrap();
         assert!(!has_conversation(&root, &env));
+        std::fs::write(folder.join("notes.txt"), "x").unwrap();
+        std::fs::write(folder.join("not an id.jsonl"), "{}").unwrap();
+        assert!(!has_conversation(&root, &env));
         std::fs::write(folder.join("abc.jsonl"), "{}").unwrap();
         assert!(has_conversation(&root, &env));
+        assert_eq!(latest_conversation(&root, &env).as_deref(), Some("abc"));
+
+        // The conversation written to last is the one continued.
+        let newer = folder.join("f14e-5df0.jsonl");
+        std::fs::write(&newer, "{}").unwrap();
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+        std::fs::File::options().write(true).open(&newer).unwrap().set_modified(later).unwrap();
+        assert_eq!(latest_conversation(&root, &env).as_deref(), Some("f14e-5df0"));
     }
 
     #[test]
@@ -972,8 +1000,8 @@ mod tests {
     #[test]
     fn launch_passes_settings_and_excludes_user_config() {
         let agent = AgentProgram { program: "claude".into(), prefix: vec!["x".into()], overridden: false };
-        let args = launch_args(&agent, Path::new("env"), false);
-        assert_eq!(launch_args(&agent, Path::new("env"), true).last().unwrap(), "--continue");
+        let args = launch_args(&agent, Path::new("env"), None);
+        assert_eq!(launch_args(&agent, Path::new("env"), Some("abc"))[6..], ["--resume", "abc"]);
         assert_eq!(args[0], "x");
         assert_eq!(args[1], "--settings");
         assert!(args[2].ends_with(SETTINGS_FILE));

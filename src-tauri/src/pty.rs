@@ -14,6 +14,27 @@ pub type OnExit = Box<dyn FnOnce(String, Option<u32>) + Send>;
 /// Output kept so a re-attached view can show what it missed.
 const SCROLLBACK: usize = 512 * 1024;
 
+/// Variables that identify a Claude Code session DriftMD itself was started
+/// from (for example when it is launched from a terminal running Claude Code).
+/// Passed on, they make the agent count as that session's child, and Claude
+/// Code then refuses to continue its conversations. The user's own Claude Code
+/// settings, such as `CLAUDE_CONFIG_DIR`, are kept.
+const OUTER_SESSION_VARS: [&str; 13] = [
+    "CLAUDECODE",
+    "CLAUDE_CODE_CHILD_SESSION",
+    "CLAUDE_CODE_SESSION_ID",
+    "CLAUDE_CODE_SESSION_ATTENDED",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDE_CODE_EXECPATH",
+    "CLAUDE_CODE_MESSAGING_SOCKET",
+    "CLAUDE_CODE_MESSAGING_TOKEN",
+    "CLAUDE_CODE_CHILD_NOTES_DIR",
+    "CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS",
+    "CLAUDE_PID",
+    "CLAUDE_EFFORT",
+    "AI_AGENT",
+];
+
 #[derive(Default)]
 struct Output {
     sink: Option<Sink>,
@@ -105,6 +126,9 @@ impl Sessions {
         cmd.cwd(&spec.cwd);
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
+        for name in OUTER_SESSION_VARS {
+            cmd.env_remove(name);
+        }
 
         let mut child = pair
             .slave
@@ -320,6 +344,33 @@ mod tests {
         assert!(sessions.running_for("w1").is_none());
         assert_eq!(sessions.list().len(), 1);
         assert!(!sessions.list()[0].running);
+    }
+
+    #[test]
+    fn an_outer_claude_code_session_is_not_passed_on() {
+        // SAFETY: no other test reads or writes these variables.
+        unsafe {
+            std::env::set_var("CLAUDE_CODE_SESSION_ID", "outer-session-id");
+            std::env::set_var("CLAUDE_CODE_DRIFTMD_TEST_KEEP", "kept-setting");
+        }
+        let mut spec = echo("w-env", "x");
+        spec.args = if cfg!(windows) {
+            vec!["/c".into(), "echo [%CLAUDE_CODE_SESSION_ID%] [%CLAUDE_CODE_DRIFTMD_TEST_KEEP%]".into()]
+        } else {
+            vec!["-c".into(), "echo [${CLAUDE_CODE_SESSION_ID:-%CLAUDE_CODE_SESSION_ID%}] [$CLAUDE_CODE_DRIFTMD_TEST_KEEP]".into()]
+        };
+        let sessions = Sessions::default();
+        let (sink, seen) = collector();
+        let (tx, rx) = mpsc::channel();
+        let info = sessions
+            .start(spec, sink, Box::new(move |_, _| tx.send(()).unwrap()))
+            .unwrap();
+        answer_cursor_query(&sessions, &info.id);
+        rx.recv_timeout(Duration::from_secs(20)).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        let text = String::from_utf8_lossy(&seen.lock().unwrap()).to_string();
+        assert!(text.contains("[%CLAUDE_CODE_SESSION_ID%] [kept-setting]"), "{text}");
+        assert!(!text.contains("outer-session-id"), "{text}");
     }
 
     #[test]

@@ -728,9 +728,11 @@ pub fn session_start(
                     // Regenerated on every start so the limits are never stale.
                     agent_env::sync(&env_dir, &ws, &setup)?;
                     // Continuing is only possible when there is something to continue.
-                    let resume = resume.unwrap_or(false)
-                        && agent_env::has_conversation(&agent_env::history_root(), &env_dir);
-                    let args = agent_env::launch_args(&agent, &env_dir, resume);
+                    let resume = resume
+                        .unwrap_or(false)
+                        .then(|| agent_env::latest_conversation(&agent_env::history_root(), &env_dir))
+                        .flatten();
+                    let args = agent_env::launch_args(&agent, &env_dir, resume.as_deref());
                     restricted = true;
                     (agent.program, args, env_dir)
                 }
