@@ -164,6 +164,7 @@ pub fn run() {
             commands::rename_folder,
             commands::delete_folder,
             commands::undo_change,
+            commands::recreate_topic_map,
             commands::folder_report,
             commands::plan_stamp,
             commands::plan_read,

@@ -319,10 +319,62 @@ pub fn write_file(
     fsops::write_file(&canon, &content, expected_mtime)
 }
 
+/// A fixed folder of a learning topic (來源, 概念, 學習日誌, 藍圖) that was
+/// deleted or renamed is made again when something is to be written in it.
+fn restore_fixed_folder(state: &AppState, dir: &Path) {
+    if dir.exists() {
+        return;
+    }
+    let (Some(parent), Some(name)) = (dir.parent(), dir.file_name().and_then(|n| n.to_str())) else {
+        return;
+    };
+    if !topic::FOLDERS.contains(&name) {
+        return;
+    }
+    let is_topic = state
+        .config
+        .lock()
+        .unwrap()
+        .workspaces
+        .iter()
+        .any(|w| w.topic.as_deref().is_some_and(|t| crate::relink::same_path(Path::new(t), parent)));
+    if is_topic && parent.is_dir() {
+        let _ = std::fs::create_dir(dir);
+    }
+}
+
+/// Write a new, blank map for a learning topic whose map is gone (deleted or
+/// renamed); the mode is chosen again. The topic's notes are not touched, and
+/// fixed folders that are missing come back too. Returns the map's path.
+#[tauri::command]
+pub fn recreate_topic_map(
+    state: State<AppState>,
+    workspace_id: String,
+    mode: String,
+    created: String,
+) -> AppResult<String> {
+    topic::check_mode(&mode)?;
+    let ws = state.workspace(&workspace_id)?;
+    let dir = PathBuf::from(ws.topic.clone().ok_or_else(|| AppError::invalid("這個 workspace 不是學習主題"))?);
+    if dir.join(topic::MAP_FILE).exists() {
+        return Err(AppError::invalid("主題地圖已經存在"));
+    }
+    let info = topic::TopicInfo {
+        name: ws.name.clone(),
+        goal: String::new(),
+        mode,
+        target_date: String::new(),
+        scope: String::new(),
+        created,
+    };
+    Ok(text(&topic::scaffold(&dir, &info)?))
+}
+
 /// Create an empty document in a workspace folder; returns its path.
 #[tauri::command]
 pub fn create_file(state: State<AppState>, dir: String, name: String) -> AppResult<String> {
     state.forget_change();
+    restore_fixed_folder(&state, Path::new(&dir));
     let path = fsops::create_file(Path::new(&dir), &name, &state.all_roots())?;
     Ok(path.to_string_lossy().to_string())
 }
@@ -664,6 +716,7 @@ pub struct VideoNote {
 #[tauri::command(async)]
 pub fn youtube_prepare(state: State<AppState>, url: String, dir: String, today: String) -> AppResult<VideoNote> {
     let id = youtube::video_id(&url).map_err(|p| AppError::invalid(p.message()))?;
+    restore_fixed_folder(&state, Path::new(&dir));
     let dir = fsops::check_inside(Path::new(&dir), &state.all_roots())?;
     if !dir.is_dir() {
         return Err(AppError::invalid("請選擇要放筆記的資料夾"));

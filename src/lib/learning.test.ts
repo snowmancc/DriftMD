@@ -26,4 +26,11 @@ describe("actions", () => {
       expect(m.text).not.toContain("\n");
     }
   });
+
+  it("keeps blueprints to twelve steps and suggests splitting the concept beyond", () => {
+    expect(actions.draftBlueprint("C:\\t\\概念\\a.md", "C:\\t\\藍圖\\a.md").text).toContain("不超過 12 步");
+    expect(actions.drawBlueprint("C:\\t\\藍圖\\a.md", 12).text).not.toContain("超過 12 步");
+    expect(actions.drawBlueprint("C:\\t\\藍圖\\a.md", 13).text).toContain("我寫了 13 步，超過 12 步");
+    expect(actions.quizConcept("C:\\t\\概念\\a.md").text).toContain("前置知識");
+  });
 });

@@ -2,13 +2,13 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEven
 import { errorMessage } from "../lib/api";
 import { existingBlueprint } from "../lib/blueprintFiles";
 import { actions } from "../lib/learning";
-import { addConcept, addRelation, changeRelation, moveToGroup, setParent } from "../lib/topicEdits";
+import { addConcept, addRelation, changeRelation, clearMapHistory, moveToGroup, redoMapEdit, setParent, undoMapEdit, useMapHistory } from "../lib/topicEdits";
 import { RELATION_TYPES, type Concept, type RelationType } from "../lib/topicData";
-import { buildTree, layoutTree, NODE_H, NODE_W, RELATION_STYLE, UNSORTED, type GraphNode, type Placed } from "../lib/topicGraph";
+import { buildTree, firstFolded, layoutTree, NODE_H, NODE_W, RELATION_STYLE, UNSORTED, type GraphNode, type Placed } from "../lib/topicGraph";
 import { useStore } from "../state/store";
 import { useTopic } from "../state/topic";
 import { useTopicData } from "../state/useTopicData";
-import { openOrMakeBlueprint, sendToAgent, useAgentAnswering } from "./Learning";
+import { MissingMap, openOrMakeBlueprint, sendToAgent, useAgentAnswering } from "./Learning";
 import { MaturityTag } from "./TopicOverview";
 
 type Filter = "all" | RelationType | "none";
@@ -81,10 +81,13 @@ export function TopicGraph({ shown }: { shown: boolean }) {
   const name = useTopic((s) => s.name);
   const mode = useTopic((s) => s.mode);
   const map = useTopic((s) => s.map);
+  const missing = useTopic((s) => s.missing);
   const openFile = useStore((s) => s.openFile);
   useStore((s) => s.tree);
   const { data, loaded } = useTopicData();
   const answering = useAgentAnswering();
+  // Nothing remembered yet: the first time this topic's map opens.
+  const [firstTime, setFirstTime] = useState(() => localStorage.getItem(viewKey(folder)) === null);
   const [view, setView] = useState<View>(() => loadView(folder));
   const [filter, setFilter] = useState<Filter>("all");
   const [hover, setHover] = useState<{ node: GraphNode; x: number; y: number } | null>(null);
@@ -99,7 +102,34 @@ export function TopicGraph({ shown }: { shown: boolean }) {
     localStorage.setItem(viewKey(folder), JSON.stringify(view));
   }, [folder, view]);
 
+  const lastDone = useMapHistory((h) => h.done[h.done.length - 1]);
+  const lastUndone = useMapHistory((h) => h.undone[h.undone.length - 1]);
+  const historyBusy = useMapHistory((h) => h.busy);
+  // The changes can be taken back while the map is open.
+  useEffect(() => clearMapHistory, [folder]);
+  useEffect(() => {
+    if (!shown) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (!e.ctrlKey || e.altKey) return;
+      const key = e.key.toLowerCase();
+      if (key !== "z" && key !== "y") return;
+      // Typing somewhere keeps its own undo.
+      const el = document.activeElement as HTMLElement | null;
+      if (el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.closest(".xterm"))) return;
+      e.preventDefault();
+      if (key === "y" || e.shiftKey) void redoMapEdit();
+      else void undoMapEdit();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [shown]);
   const tree = useMemo(() => buildTree(name, data), [name, data]);
+  useEffect(() => {
+    if (!firstTime || !loaded) return;
+    setFirstTime(false);
+    const folds = firstFolded(tree, data.concepts.length);
+    if (folds.length > 0) setView((v) => ({ ...v, folded: folds }));
+  }, [firstTime, loaded, tree, data.concepts.length]);
   const folded = useMemo(() => new Set(view.folded), [view.folded]);
   const { placed, width, height } = useMemo(() => layoutTree(tree, folded), [tree, folded]);
   const byId = useMemo(() => new Map(placed.map((p) => [p.node.id, p])), [placed]);
@@ -116,6 +146,13 @@ export function TopicGraph({ shown }: { shown: boolean }) {
   }, [tree]);
 
   if (!shown) return null;
+  if (missing) {
+    return (
+      <div className="topic-graph">
+        <MissingMap />
+      </div>
+    );
+  }
 
   const fail = (e: unknown) => useStore.getState().setError(errorMessage(e));
   const toggleFold = (id: string) =>
@@ -246,6 +283,20 @@ export function TopicGraph({ shown }: { shown: boolean }) {
           －
         </button>
         <button onClick={fit}>符合大小</button>
+        <button
+          disabled={!lastDone || historyBusy}
+          title={lastDone ? `復原：${lastDone.label}（Ctrl+Z）` : "沒有可以復原的調整"}
+          onClick={() => void undoMapEdit()}
+        >
+          復原
+        </button>
+        <button
+          disabled={!lastUndone || historyBusy}
+          title={lastUndone ? `重做：${lastUndone.label}（Ctrl+Y）` : "沒有可以重做的調整"}
+          onClick={() => void redoMapEdit()}
+        >
+          重做
+        </button>
         {mode === "探索" ? (
           <button disabled={answering} onClick={() => sendToAgent(actions.decompose())} title="agent 提出拆解計畫，核准後寫入">
             幫我拆解

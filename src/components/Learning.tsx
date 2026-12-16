@@ -1,10 +1,12 @@
 import { ask } from "@tauri-apps/plugin-dialog";
+import { useState } from "react";
 import { api, errorMessage } from "../lib/api";
 import { blueprintPath, existingBlueprint, makeBlueprint, openWhenCreated } from "../lib/blueprintFiles";
 import { actions, noteKind, type Message } from "../lib/learning";
 import { activeWorkspace, useStore } from "../state/store";
 import { useTerminal } from "../state/terminal";
 import { useTopic } from "../state/topic";
+import { today } from "../lib/topic";
 import { defaultVideoFolder, useVideoDialog } from "./VideoDialog";
 import { TOPIC_GRAPH } from "../lib/views";
 
@@ -61,6 +63,53 @@ export function LearningItems({ path, close }: { path: string; close: () => void
         </button>
       )}
     </>
+  );
+}
+
+/**
+ * The topic's map is gone (deleted or renamed): say so, and offer to write a
+ * blank one. The mode is chosen again; the notes are not touched.
+ */
+export function MissingMap() {
+  const map = useTopic((s) => s.map);
+  const refresh = useTopic((s) => s.refresh);
+  const [mode, setMode] = useState<"精熟" | "探索" | null>(null);
+  const [busy, setBusy] = useState(false);
+  const make = async () => {
+    const id = useStore.getState().config.activeWorkspaceId;
+    if (!id || !mode) return;
+    setBusy(true);
+    try {
+      await api.recreateTopicMap(id, mode, today());
+      await useStore.getState().reloadTree();
+      await refresh();
+    } catch (e) {
+      useStore.getState().setError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="missing-map">
+      <h2>找不到主題地圖</h2>
+      <p>
+        主題資料夾裡沒有 <code>主題地圖.md</code>（{map}），可能被刪除或改名了。主題總覽與全貌圖靠它的概念索引、待解問題與模式運作。
+      </p>
+      <p>
+        如果是改了名，把它改回「主題地圖」即可；否則可以重新建立一份空白的主題地圖。其他筆記不會被改動，學習目標要再寫一次，概念索引可以請 agent 依現有的概念筆記補上。
+      </p>
+      <div className="missing-map-mode" role="radiogroup" aria-label="新主題地圖的學習模式">
+        <span>學習模式：</span>
+        {(["精熟", "探索"] as const).map((m) => (
+          <button key={m} role="radio" aria-checked={mode === m} className={mode === m ? "is-on" : undefined} onClick={() => setMode(m)}>
+            {m}
+          </button>
+        ))}
+      </div>
+      <button className="primary" disabled={!mode || busy} onClick={() => void make()}>
+        重新建立主題地圖
+      </button>
+    </div>
   );
 }
 

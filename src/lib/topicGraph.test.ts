@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Concept, TopicData } from "./topicData";
-import { buildTree, layoutTree, moveInIndex, type GraphNode } from "./topicGraph";
+import { buildTree, firstFolded, layoutTree, moveInIndex, MANY_CONCEPTS, type GraphNode } from "./topicGraph";
 
 const concept = (name: string, extra: Partial<Concept> = {}): Concept => ({
   path: `C:\\t\\概念\\${name}.md`,
@@ -76,5 +76,23 @@ describe("moveInIndex", () => {
   it("drops the placeholder sentence of a new map", () => {
     const fresh = "# T\n\n## 概念索引\n\n這裡列出所有概念筆記的連結，依子主題分組。\n\n## 待解問題\n";
     expect(moveInIndex(fresh, "概念/a.md", "a", "基礎")).toBe("# T\n\n## 概念索引\n\n### 基礎\n\n- [a](概念/a.md)\n\n## 待解問題\n");
+  });
+});
+
+describe("firstFolded", () => {
+  const many = (n: number) => {
+    const concepts = [concept("根", { group: "A" }), concept("子", { parent: "根" }), concept("孫", { parent: "子" }), concept("單", { group: "A" })];
+    for (let i = concepts.length; i < n; i++) concepts.push(concept(`c${i}`, { group: "B" }));
+    return { concepts, groups: ["A", "B"], questions: [], journal: [] } as TopicData;
+  };
+
+  it("folds nothing for a topic of a few concepts", () => {
+    const data = many(MANY_CONCEPTS);
+    expect(firstFolded(buildTree("t", data), data.concepts.length)).toEqual([]);
+  });
+
+  it("shows only the first level under the groups for many concepts", () => {
+    const data = many(MANY_CONCEPTS + 1);
+    expect(firstFolded(buildTree("t", data), data.concepts.length)).toEqual(["c:C:\\t\\概念\\根.md"]);
   });
 });

@@ -6,10 +6,38 @@ import { TOPIC_GRAPH } from "../lib/views";
 import { useStore } from "../state/store";
 import { useTopic } from "../state/topic";
 import { useTopicData } from "../state/useTopicData";
-import { ModeSwitch, sendToAgent, useAgentAnswering } from "./Learning";
+import { MissingMap, ModeSwitch, sendToAgent, useAgentAnswering } from "./Learning";
 
 const UNMARKED = "未標記";
 const UNGROUPED = "未分組";
+/** The maturity filter for every concept that is not 穩固 yet, unmarked ones included. */
+const NOT_SOLID = "未穩固";
+
+const MATURITY_KEYS: Record<string, string> = { 種子: "seed", 成長中: "growing", 穩固: "solid", [UNMARKED]: "none" };
+
+/**
+ * How the concepts spread over the maturities, as one bar of segments in
+ * proportion, each with its count. No percentage and no "done": new
+ * concepts keep turning up while learning.
+ */
+function MaturityBar({ counts }: { counts: Record<string, number> }) {
+  const parts = [...MATURITIES, UNMARKED].filter((m) => counts[m] > 0);
+  const label = `概念分布：${parts.map((m) => `${m} ${counts[m]}`).join("、")}`;
+  return (
+    <div className="maturity-bar" role="img" aria-label={label}>
+      {parts.map((m) => (
+        <span
+          key={m}
+          className={`maturity-bar-part part-${MATURITY_KEYS[m]}`}
+          style={{ flexGrow: counts[m] }}
+          title={`${m}：${counts[m]} 個概念`}
+        >
+          {counts[m]}
+        </span>
+      ))}
+    </div>
+  );
+}
 
 type Sort = "group" | "checked";
 
@@ -50,9 +78,11 @@ export function TopicOverview() {
   }, [data.concepts]);
   const byAgent = data.concepts.filter((c) => c.author === "agent").length;
 
+  const notSolid = data.concepts.filter((c) => c.maturity !== "穩固").length;
   const shown = data.concepts.filter(
     (c) =>
-      (maturity === "全部" || (c.maturity || UNMARKED) === maturity) &&
+      (maturity === "全部" ||
+        (maturity === NOT_SOLID ? c.maturity !== "穩固" : (c.maturity || UNMARKED) === maturity)) &&
       (author === "全部" || (c.author || UNMARKED) === author),
   );
   const groups: { name: string; concepts: Concept[] }[] =
@@ -90,7 +120,7 @@ export function TopicOverview() {
   if (missing) {
     return (
       <div className="overview">
-        <p className="notice">找不到主題地圖（{map}），無法顯示總覽。</p>
+        <MissingMap />
       </div>
     );
   }
@@ -102,7 +132,7 @@ export function TopicOverview() {
         {goal && <p className="overview-goal">學習目標：{goal}</p>}
         <div className="overview-meta">
           <ModeSwitch />
-          {days !== null && (
+          {days !== null && data.concepts.length === 0 && (
             <span className="overview-days">
               {days >= 0 ? `離目標日期還有 ${days} 天` : `已超過目標日期 ${-days} 天`}（{targetDate}）
             </span>
@@ -112,6 +142,33 @@ export function TopicOverview() {
           {map && <button onClick={() => void openFile(map)}>主題地圖</button>}
         </div>
       </header>
+
+      {data.concepts.length > 0 && (
+        <section className="overview-progress" aria-label="整體進度">
+          <MaturityBar counts={counts} />
+          {mode === "精熟" &&
+            (notSolid === 0 ? (
+              <span className="progress-text">所有概念都已穩固</span>
+            ) : (
+              <button
+                className="progress-text link-button"
+                title="只列出還沒穩固的概念"
+                onClick={() => {
+                  setMaturity(NOT_SOLID);
+                  setAuthor("全部");
+                  document.getElementById("ov-concepts")?.scrollIntoView({ block: "start" });
+                }}
+              >
+                {days === null
+                  ? ""
+                  : days >= 0
+                    ? `剩 ${days} 天，`
+                    : `已超過目標日期 ${-days} 天，`}
+                還有 {notSolid} 個概念未穩固
+              </button>
+            ))}
+        </section>
+      )}
 
       <section className="overview-stats" aria-label="概念統計">
         {[...MATURITIES, UNMARKED].map((m) => (
@@ -135,7 +192,7 @@ export function TopicOverview() {
           <label>
             成熟度
             <select value={maturity} onChange={(e) => setMaturity(e.target.value)}>
-              {["全部", ...MATURITIES, UNMARKED].map((m) => (
+              {["全部", ...MATURITIES, UNMARKED, NOT_SOLID].map((m) => (
                 <option key={m}>{m}</option>
               ))}
             </select>

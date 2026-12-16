@@ -6,6 +6,9 @@
 import { BLUEPRINTS, CONCEPTS, SOURCES, type LearningMode } from "./topic";
 import { basename, isInside, joinPath } from "./paths";
 
+/** A blueprint should not have more steps; beyond, the concept is better split up. */
+export const MAX_STEPS = 12;
+
 export type NoteKind = "concept" | "source" | "blueprint" | null;
 
 /** What a note of the topic folder is, by where it lives. */
@@ -46,7 +49,7 @@ export const actions = {
   }),
   quizConcept: (path: string): Message => ({
     name: `考我「${name(path)}」`,
-    text: `考我這個概念${RULES}：${path}。先讀這份概念筆記，針對它出題，一次一題，等我回答後評估再出下一題；結束時更新它的成熟度與上次檢驗日期。`,
+    text: `考我這個概念${RULES}：${path}。先讀這份概念筆記；它的前置知識若還是種子或沒有標成熟度，先提醒我並問要不要先補，我說繼續就照常考。針對它出題，一次一題，等我回答後評估再出下一題；結束時更新它的成熟度與上次檢驗日期。`,
   }),
   research: (path: string): Message => ({
     name: `深入研究「${name(path)}」`,
@@ -58,11 +61,15 @@ export const actions = {
   }),
   draftBlueprint: (concept: string, target: string): Message => ({
     name: `起草藍圖「${name(concept)}」`,
-    text: `建立藍圖${RULES}：依概念筆記 ${concept} 與相關的來源筆記，起草一份藍圖，存成 ${target}（格式見說明文件的「藍圖」）：簡介、你將學到、各個步驟與關鍵概念、圖的定義；屬性標為 撰寫: agent。完成後在這份概念筆記加上連到藍圖的連結。`,
+    text: `建立藍圖${RULES}：依概念筆記 ${concept} 與相關的來源筆記，起草一份藍圖，存成 ${target}（格式見說明文件的「藍圖」）：簡介、你將學到、各個步驟與關鍵概念、圖的定義；屬性標為 撰寫: agent。完成後在這份概念筆記加上連到藍圖的連結。以不超過 ${MAX_STEPS} 步為原則：需要更多步時先不要寫藍圖，改提出把這個概念拆成幾個子概念、各自一份藍圖的計畫，等我核准。`,
   }),
-  drawBlueprint: (path: string): Message => ({
+  drawBlueprint: (path: string, steps = 0): Message => ({
     name: `幫我畫圖「${name(path)}」`,
-    text: `幫我畫圖${RULES}：${path}。只依我寫的步驟與說明，在「## 圖」一節寫出 blueprint 圖的定義（格式見說明文件的「藍圖」）；不要改寫我的文字。另外在對話中指出漏掉的步驟、順序或說明上的錯誤。`,
+    text: `幫我畫圖${RULES}：${path}。只依我寫的步驟與說明，在「## 圖」一節寫出 blueprint 圖的定義（格式見說明文件的「藍圖」）；不要改寫我的文字。另外在對話中指出漏掉的步驟、順序或說明上的錯誤。${
+      steps > MAX_STEPS
+        ? `我寫了 ${steps} 步，超過 ${MAX_STEPS} 步：照樣畫，並在對話中建議怎麼把這個概念拆成幾個子概念、各自一份藍圖（只提建議，不要動手）。`
+        : ""
+    }`,
   }),
   quizBlueprint: (path: string): Message => ({
     name: `考我「${name(path)}」`,

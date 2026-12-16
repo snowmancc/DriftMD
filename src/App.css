@@ -34,6 +34,11 @@
   --maturity-growing: #338ced;
   --maturity-solid: #1757ac;
   --maturity-none: #b8bcc4;
+  /* Text on the maturity colors, from the text tokens. */
+  --maturity-seed-ink: var(--text);
+  --maturity-growing-ink: var(--text);
+  --maturity-solid-ink: var(--bg);
+  --maturity-none-ink: var(--text);
   /* Kinds of flow in a blueprint: the categorical slots, in fixed order. */
   --flow-1: #257de0;
   --flow-2: #f47230;
@@ -69,6 +74,10 @@
   --maturity-growing: #338ced;
   --maturity-solid: #9dc8f7;
   --maturity-none: #5b6068;
+  --maturity-seed-ink: var(--text);
+  --maturity-growing-ink: var(--bg);
+  --maturity-solid-ink: var(--bg);
+  --maturity-none-ink: var(--text);
   --flow-1: #338ced;
   --flow-2: #e76624;
   --flow-3: #00a888;
@@ -1886,6 +1895,80 @@ button.danger:hover:not(:disabled) {
   font-size: 13px;
 }
 
+.overview-progress {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.maturity-bar {
+  flex: 1 1 320px;
+  display: flex;
+  gap: 2px;
+  height: 22px;
+  min-width: 200px;
+}
+
+.maturity-bar-part {
+  min-width: 2.2em;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.maturity-bar-part:first-child {
+  border-radius: 4px 0 0 4px;
+}
+
+.maturity-bar-part:last-child {
+  border-radius: 0 4px 4px 0;
+}
+
+.maturity-bar-part:only-child {
+  border-radius: 4px;
+}
+
+.part-seed {
+  background: var(--maturity-seed);
+  color: var(--maturity-seed-ink);
+}
+
+.part-growing {
+  background: var(--maturity-growing);
+  color: var(--maturity-growing-ink);
+}
+
+.part-solid {
+  background: var(--maturity-solid);
+  color: var(--maturity-solid-ink);
+}
+
+.part-none {
+  background: var(--maturity-none);
+  color: var(--maturity-none-ink);
+}
+
+.progress-text {
+  font-size: 13px;
+}
+
+button.link-button {
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: var(--accent);
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+button.link-button:hover:not(:disabled) {
+  background: transparent;
+  color: var(--accent-hover);
+}
+
 .overview-stats {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
@@ -2967,4 +3050,37 @@ button.danger:hover:not(:disabled) {
   padding-left: 18px;
   max-height: 20vh;
   overflow-y: auto;
+}
+
+/* A learning topic whose map is gone. */
+.missing-map {
+  max-width: 620px;
+  margin: 32px auto;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.missing-map h2 {
+  margin: 0;
+  font-size: 18px;
+}
+
+.missing-map p {
+  margin: 0;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.missing-map-mode {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.missing-map-mode button.is-on {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-text);
 }

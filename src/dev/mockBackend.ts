@@ -97,6 +97,8 @@ function workspace(id: string): Workspace {
 }
 
 const emptyDirs = new Set<string>();
+/** The text of every native dialog shown, for checking what was asked. */
+const dialogs: string[] = [];
 /** Files that are not Markdown in a folder (by lowercase path), which the tree does not show. */
 const mockOtherFiles = new Map<string, number>();
 
@@ -305,6 +307,20 @@ const handlers: Record<string, (a: Args) => unknown> = {
     config.activeWorkspaceId = id;
     return structuredClone(config);
   },
+  recreate_topic_map: (a) => {
+    const ws = workspace(String(a.workspaceId));
+    if (!ws.topic) throw new MockError("invalid", "這個 workspace 不是學習主題");
+    const map = `${ws.topic}\\主題地圖.md`;
+    if (findKey(map)) throw new MockError("invalid", "主題地圖已經存在");
+    const content = [
+      "---", "類型: 學習主題", `主題: ${ws.name}`, "學習目標:", `模式: ${String(a.mode)}`, `建立日期: ${String(a.created)}`, "---", "",
+      `# ${ws.name}`, "", "## 學習目標", "", "（還沒寫下學習目標。用一句話寫在這裡，也寫進檔案開頭的「學習目標」。）", "",
+      "## 概念索引", "", "## 待解問題", "",
+    ].join("\n");
+    files.set(map, { content, mtime: ++clock });
+    void emit("tree-changed");
+    return map;
+  },
   create_topic: (a) => {
     const name = String(a.name).trim();
     if (!name) throw new MockError("invalid", "請輸入主題名稱");
@@ -398,6 +414,8 @@ const handlers: Record<string, (a: Args) => unknown> = {
   remove_folder: (a) => {
     const ws = workspace(String(a.id));
     ws.folders = ws.folders.filter((f) => pathKey(f) !== pathKey(String(a.path)));
+    // Without its topic folder, a learning topic is an ordinary workspace again.
+    if (ws.topic && pathKey(ws.topic) === pathKey(String(a.path))) delete ws.topic;
     syncAgentEnv(ws.id);
     return structuredClone(config);
   },
@@ -448,6 +466,10 @@ const handlers: Record<string, (a: Args) => unknown> = {
   },
   create_file: (a) => {
     forgetChange();
+    // A fixed folder of a topic that went missing comes back.
+    const dir = String(a.dir);
+    const topicOf = config.workspaces.find((w) => w.topic && samePath(dir.replace(/[\\/][^\\/]+$/, ""), w.topic));
+    if (topicOf && ["來源", "概念", "學習日誌", "藍圖"].includes(basename(dir))) emptyDirs.delete(dir);
     const name = String(a.name).trim();
     if (!name) throw new MockError("invalid", "請輸入檔名");
     if (/[\\/:*?"<>|]/.test(name)) throw new MockError("invalid", '檔名不可包含 \\ / : * ? " < > |');
@@ -747,6 +769,7 @@ const handlers: Record<string, (a: Args) => unknown> = {
   },
   // Always answers with the confirming button's label.
   "plugin:dialog|message": (a) => {
+    dialogs.push(String(a.message ?? ""));
     const labels = JSON.stringify(a.buttons ?? "").match(/"([^"]+)"/g) ?? [];
     const custom = labels.map((l) => l.slice(1, -1)).filter((l) => !/^(ok|cancel|OkCancelCustom|OkCustom|YesNo|OkCancel|Ok)$/.test(l));
     return custom[0] ?? "Yes";
@@ -782,6 +805,7 @@ export function installMockBackend(): void {
       agentSetup,
       nextPicks,
       otherFiles: mockOtherFiles,
+      dialogs,
       externalEdit(path: string, content: string) {
         const key = findKey(path) ?? path;
         const created = !files.has(key);

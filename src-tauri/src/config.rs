@@ -99,6 +99,10 @@ pub fn remove_folder(config: &mut AppConfig, id: &str, path: &str) -> AppResult<
     let ws = find(config, id)?;
     let key = folder_key(path);
     ws.folders.retain(|f| folder_key(f) != key);
+    // Without its topic folder, a learning topic is an ordinary workspace again.
+    if ws.topic.as_deref().is_some_and(|t| folder_key(t) == key) {
+        ws.topic = None;
+    }
     Ok(())
 }
 
@@ -298,6 +302,24 @@ mod tests {
         assert_eq!(c.workspaces[0].folders.len(), 1);
         remove_folder(&mut c, &id, &p).unwrap();
         assert!(c.workspaces[0].folders.is_empty());
+    }
+
+    #[test]
+    fn removing_the_topic_folder_makes_an_ordinary_workspace() {
+        let dir = tempfile::tempdir().unwrap();
+        let (t, other) = (dir.path().join("t"), dir.path().join("o"));
+        std::fs::create_dir_all(&t).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let (t, other) = (t.to_string_lossy().to_string(), other.to_string_lossy().to_string());
+        let mut c = AppConfig::default();
+        let id = create_workspace(&mut c, "a").unwrap();
+        add_folder(&mut c, &id, &t).unwrap();
+        add_folder(&mut c, &id, &other).unwrap();
+        c.workspaces[0].topic = Some(t.clone());
+        remove_folder(&mut c, &id, &other).unwrap();
+        assert_eq!(c.workspaces[0].topic.as_deref(), Some(t.as_str()));
+        remove_folder(&mut c, &id, &t.to_uppercase()).unwrap();
+        assert_eq!(c.workspaces[0].topic, None);
     }
 
     #[test]

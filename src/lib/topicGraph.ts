@@ -72,6 +72,19 @@ export function buildTree(topicName: string, data: TopicData): GraphNode {
   return { id: "topic", kind: "topic", label: topicName, concept: null, children, lostParent: false };
 }
 
+/** Beyond this many concepts, the map first opens with the deeper levels folded. */
+export const MANY_CONCEPTS = 50;
+
+/**
+ * What is folded the first time a topic's map opens: nothing, or, for a
+ * topic of many concepts, every concept right under a group that has
+ * concepts under it, so only the groups' first level shows.
+ */
+export function firstFolded(tree: GraphNode, concepts: number): string[] {
+  if (concepts <= MANY_CONCEPTS) return [];
+  return tree.children.flatMap((group) => group.children.filter((c) => c.children.length > 0).map((c) => c.id));
+}
+
 export interface Placed {
   node: GraphNode;
   x: number;
@@ -117,6 +130,32 @@ export function layoutTree(root: GraphNode, folded: Set<string>): { placed: Plac
   return { placed, width: (maxDepth + 1) * COL + pad * 2, height: Math.max(row, 1) * ROW + pad * 2 };
 }
 
+/** Whether a line of the concept index links to the concept at `conceptLink`. */
+function pointsTo(line: string, conceptLink: string): boolean {
+  const target = decodeURIComponent(conceptLink).toLowerCase().replace(/^\.\//, "");
+  return [...line.matchAll(/\]\(<?([^)>\s]+)>?\)/g)].some((m) => {
+    try {
+      return decodeURIComponent(m[1]).replace(/^\.\//, "").toLowerCase() === target;
+    } catch {
+      return false;
+    }
+  });
+}
+
+/** The concept index without the concept's line; the rest stays as it is. */
+export function removeFromIndex(body: string, conceptLink: string): string {
+  const eol = body.includes("\r\n") ? "\r\n" : "\n";
+  const lines = body.replace(/\r\n/g, "\n").split("\n");
+  const start = lines.findIndex((l) => /^##\s+概念索引\s*$/.test(l));
+  if (start < 0) return body;
+  let end = lines.findIndex((l, i) => i > start && /^#{1,2}\s/.test(l));
+  if (end < 0) end = lines.length;
+  const at = lines.findIndex((l, i) => i > start && i < end && /^\s*[-*+]\s/.test(l) && pointsTo(l, conceptLink));
+  if (at < 0) return body;
+  lines.splice(at, 1);
+  return lines.join(eol);
+}
+
 /** Concept index edits: move a concept's line to a group (created if new). */
 export function moveInIndex(body: string, conceptLink: string, conceptName: string, group: string): string {
   const eol = body.includes("\r\n") ? "\r\n" : "\n";
@@ -132,15 +171,7 @@ export function moveInIndex(body: string, conceptLink: string, conceptName: stri
   }
   let end = lines.findIndex((l, i) => i > start && /^#{1,2}\s/.test(l));
   if (end < 0) end = lines.length;
-  const target = decodeURIComponent(conceptLink).toLowerCase();
-  const pointsHere = (line: string) =>
-    [...line.matchAll(/\]\(<?([^)>\s]+)>?\)/g)].some((m) => {
-      try {
-        return decodeURIComponent(m[1]).replace(/^\.\//, "").toLowerCase() === target.replace(/^\.\//, "");
-      } catch {
-        return false;
-      }
-    });
+  const pointsHere = (line: string) => pointsTo(line, conceptLink);
   // Drop the concept's current line.
   const inside = lines.slice(start + 1, end).filter((l) => !(/^\s*[-*+]\s/.test(l) && pointsHere(l)));
   const heading = inside.findIndex((l) => /^#{3,6}\s+/.test(l) && l.replace(/^#{3,6}\s+/, "").trim() === group);

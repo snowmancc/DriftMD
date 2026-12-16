@@ -271,6 +271,9 @@ export const api = {
   renameFile: (path: string, name: string) => invoke<Changed>("rename_file", { path, name }),
   /** Renames a folder inside a workspace folder, then updates the links into it. */
   renameFolder: (path: string, name: string) => invoke<Changed>("rename_folder", { path, name }),
+  /** Writes a blank map for a learning topic whose map is gone; returns its path. */
+  recreateTopicMap: (workspaceId: string, mode: string, created: string) =>
+    invoke<string>("recreate_topic_map", { workspaceId, mode, created }),
   /** Takes back the last rename or applied plan, if `id` is still the last one. */
   undoChange: (id: string) => invoke<Undone>("undo_change", { id }),
   /** What deleting a folder would affect. */

@@ -179,7 +179,7 @@ export function PlanDialog() {
                         onChange={(e) => toggle(i, e.target.checked)}
                       />
                       <span className="plan-op">{OP_LABELS[item.op] ?? item.op}</span>
-                      <span className="plan-path">
+                      <span className="plan-path" title={item.to ? `${item.path}\n→ ${item.to}` : item.path}>
                         {item.path ? shown(item.path) : "（沒有寫路徑）"}
                         {item.isDir && item.op !== "mkdir" && "（資料夾）"}
                         {item.to && (

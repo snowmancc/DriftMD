@@ -3,7 +3,7 @@ import { ask } from "@tauri-apps/plugin-dialog";
 import { api, errorMessage, type FolderReport, type TreeNode } from "../lib/api";
 import { markdownLinkTo } from "../lib/links";
 import { basename, countFiles, isInside, samePath } from "../lib/paths";
-import { useStore } from "../state/store";
+import { activeWorkspace, useStore } from "../state/store";
 import { LearningItems } from "./Learning";
 import { useVideoDialog } from "./VideoDialog";
 
@@ -12,8 +12,13 @@ function stripExtension(name: string): string {
 }
 
 async function confirmRemove(node: TreeNode, removeFolder: (path: string) => Promise<void>) {
+  const topic = activeWorkspace(useStore.getState().config)?.topic ?? null;
+  const topicNote =
+    topic && samePath(topic, node.path)
+      ? "\n\n這是學習主題的主題資料夾：移除後，這個 workspace 會改回一般 workspace，學習動作、主題總覽與全貌圖都不再出現。之後用「新增 workspace → 學習主題 → 使用既有的資料夾」選這個資料夾，就能完整還原。"
+      : "";
   const yes = await ask(
-    `要把資料夾「${node.name}」從這個 workspace 移除嗎？\n${node.path}\n\n磁碟上的資料夾與檔案不會被刪除。`,
+    `要把資料夾「${node.name}」從這個 workspace 移除嗎？\n${node.path}\n\n磁碟上的資料夾與檔案不會被刪除。${topicNote}`,
     { title: "移除資料夾", kind: "warning", okLabel: "移除", cancelLabel: "取消" },
   );
   if (yes) await removeFolder(node.path);

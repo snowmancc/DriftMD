@@ -185,7 +185,11 @@ pub fn map_text(info: &TopicInfo) -> String {
         "---".to_string(),
         "類型: 學習主題".to_string(),
         format!("主題: {}", scalar(&info.name)),
-        format!("學習目標: {}", scalar(&info.goal)),
+        if info.goal.trim().is_empty() {
+            "學習目標:".to_string()
+        } else {
+            format!("學習目標: {}", scalar(&info.goal))
+        },
         format!("模式: {}", info.mode),
     ];
     if mastery && !info.target_date.trim().is_empty() {
@@ -200,7 +204,11 @@ pub fn map_text(info: &TopicInfo) -> String {
         String::new(),
         "## 學習目標".to_string(),
         String::new(),
-        info.goal.trim().to_string(),
+        if info.goal.trim().is_empty() {
+            "（還沒寫下學習目標。用一句話寫在這裡，也寫進檔案開頭的「學習目標」。）".to_string()
+        } else {
+            info.goal.trim().to_string()
+        },
         String::new(),
         "- 目前模式：寫在檔案開頭的「模式」（精熟／探索），可以隨時切換。".to_string(),
     ];
@@ -406,6 +414,15 @@ mod tests {
         for bad in ["", "a/b", "x:y", "end."] {
             assert_eq!(new_folder(dir.path(), bad).unwrap_err().kind, "invalid", "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_blank_map_has_no_goal_yet() {
+        let mut blank = info("探索");
+        blank.goal = String::new();
+        let text = map_text(&blank);
+        assert!(text.contains("\n學習目標:\n"), "{text}");
+        assert!(text.contains("還沒寫下學習目標"));
     }
 
     #[test]

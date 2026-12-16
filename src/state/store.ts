@@ -888,7 +888,10 @@ export const useStore = create<State>((set, get) => {
       const id = get().config.activeWorkspaceId;
       if (!id) return;
       // Documents in the folder can no longer be saved once it is removed.
-      const closing = get().tabs.filter((t) => isInside(t, path));
+      // Without its topic folder the workspace is no longer a learning topic,
+      // so the topic's views close too.
+      const wasTopic = samePath(activeWorkspace(get().config)?.topic ?? "", path);
+      const closing = get().tabs.filter((t) => isInside(t, path) || (wasTopic && isView(t)));
       await flushDocs(closing);
       await settle();
       try {

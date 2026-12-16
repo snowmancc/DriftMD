@@ -355,7 +355,7 @@ export function BlueprintView({
                 className="bp-draw"
                 disabled={answering}
                 title="agent 依你寫的步驟畫出圖的定義，不改你的文字"
-                onClick={() => sendToAgent(actions.drawBlueprint(path))}
+                onClick={() => sendToAgent(actions.drawBlueprint(path, bp.steps.length))}
               >
                 幫我畫圖
               </button>
